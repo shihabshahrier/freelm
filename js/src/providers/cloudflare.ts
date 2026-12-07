@@ -32,11 +32,10 @@ export class CloudflareWorkersAI extends Provider {
     modelSpec("@cf/mistralai/mistral-small-3.1-24b-instruct", ["chat", "tools"], 128000),
     modelSpec("@cf/openai/gpt-oss-120b", ["chat", "large", "tools", "reasoning"], 128000),
     modelSpec("@cf/qwen/qwen3.8-27b", ["chat", "tools", "vision", "reasoning"], 262144),
-    modelSpec("@cf/google/gemma-4-26b-a4b-it", ["chat", "tools", "vision", "reasoning"], 256000),
+    modelSpec("@cf/google/gemma-4-26b-a4b-it", ["chat", "tools", "reasoning"], 256000),
     modelSpec("@cf/zai-org/glm-4.7-flash", ["chat", "fast", "tools", "reasoning"], 131072),
     modelSpec("@cf/meta/llama-3.3-70b-instruct-fp8-fast", ["chat", "large"], 24000),
     modelSpec("@cf/openai/gpt-oss-20b", ["chat", "small", "fast", "tools", "reasoning"], 128000),
-    modelSpec("@cf/meta/llama-3.1-8b-instruct-fp8", ["chat", "small", "fast"], 32000),
   ];
   /** Many models (Llama, gpt-oss, Mistral, Granite) default to 256 output
    * tokens, silently cutting answers short — send this unless the caller sets one. */

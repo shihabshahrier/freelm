@@ -11,6 +11,7 @@ Recognised vars (comma-separate to supply multiple keys per provider):
   Z.ai       : ZAI_API_KEY      | FREELM_ZAI_KEYS      (+ FREELM_ZAI_TIER)
   Cohere     : COHERE_API_KEY / CO_API_KEY | FREELM_COHERE_KEYS (+ FREELM_COHERE_TIER)
   Cloudflare : CLOUDFLARE_API_TOKEN | FREELM_CLOUDFLARE_KEYS, plus CLOUDFLARE_ACCOUNT_ID (required)
+  Requesty   : REQUESTY_API_KEY | FREELM_REQUESTY_KEYS (+ FREELM_REQUESTY_TIER)
   Kilo       : KILO_API_KEY     | FREELM_KILO_KEYS     (optional: works keyless too)
 
 Keyless public endpoints (Kilo Gateway, OVHcloud) need no signup at all. They
@@ -38,6 +39,7 @@ from .providers import (
     Mistral,
     OpenRouter,
     OVHcloud,
+    Requesty,
 )
 from .providers.base import Provider
 
@@ -53,6 +55,9 @@ class ProviderEnv:
     signup_url: str  # where to get a free key
     # extra constructor options from the env: ((kwarg, (VAR, ...)), ...), first non-empty VAR wins
     option_vars: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+    # False = the provider has no free tier today (Cerebras, Mistral): a key you
+    # already have still works, but setup hints never suggest signing up for one
+    free: bool = True
 
 
 # Order = default provider order for `from_env()`.
@@ -69,9 +74,9 @@ PROVIDER_ENV: Tuple[ProviderEnv, ...] = (
     ProviderEnv("groq", Groq, ("GROQ_API_KEY", "FREELM_GROQ_KEYS"),
                 "FREELM_GROQ_TIER", "https://console.groq.com/keys"),
     ProviderEnv("cerebras", Cerebras, ("CEREBRAS_API_KEY", "FREELM_CEREBRAS_KEYS"),
-                "FREELM_CEREBRAS_TIER", "https://cloud.cerebras.ai"),
+                "FREELM_CEREBRAS_TIER", "https://cloud.cerebras.ai", free=False),
     ProviderEnv("mistral", Mistral, ("MISTRAL_API_KEY", "FREELM_MISTRAL_KEYS"),
-                "FREELM_MISTRAL_TIER", "https://console.mistral.ai/api-keys"),
+                "FREELM_MISTRAL_TIER", "https://console.mistral.ai/api-keys", free=False),
     ProviderEnv("zai", ZAI, ("ZAI_API_KEY", "FREELM_ZAI_KEYS"),
                 "FREELM_ZAI_TIER", "https://z.ai/manage-apikey/apikey-list"),
     ProviderEnv("cohere", Cohere, ("COHERE_API_KEY", "CO_API_KEY", "FREELM_COHERE_KEYS"),
@@ -79,6 +84,8 @@ PROVIDER_ENV: Tuple[ProviderEnv, ...] = (
     ProviderEnv("cloudflare", CloudflareWorkersAI, ("CLOUDFLARE_API_TOKEN", "FREELM_CLOUDFLARE_KEYS"),
                 "FREELM_CLOUDFLARE_TIER", "https://dash.cloudflare.com/profile/api-tokens",
                 (("account_id", ("CLOUDFLARE_ACCOUNT_ID",)),)),
+    ProviderEnv("requesty", Requesty, ("REQUESTY_API_KEY", "FREELM_REQUESTY_KEYS"),
+                "FREELM_REQUESTY_TIER", "https://app.requesty.ai"),
     ProviderEnv("kilo", Kilo, ("KILO_API_KEY", "FREELM_KILO_KEYS"),
                 "FREELM_KILO_TIER", "https://app.kilo.ai"),
 )
@@ -162,7 +169,7 @@ def providers_from_env(keyless: KeylessArg = None) -> List[Provider]:
     if not provs:
         raise ConfigError(
             "no provider keys found in environment. Set at least one of "
-            + ", ".join(spec.key_vars[0] for spec in PROVIDER_ENV if spec.cls is not Kilo)
+            + ", ".join(spec.key_vars[0] for spec in PROVIDER_ENV if spec.cls is not Kilo and spec.free)
             + " (free keys: run `freelm doctor` for signup links), or set FREELM_KEYLESS=1 to use "
             "keyless public endpoints (Kilo Gateway, OVHcloud)."
         )

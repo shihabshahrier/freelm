@@ -5,13 +5,17 @@ import {
   Cohere,
   ConfigError,
   FreeLLM,
+  GoogleAIStudio,
   Groq,
   Kilo,
   Mistral,
+  NIM,
   NoProvidersAvailable,
+  OpenRouter,
   OVHcloud,
   PROVIDER_ENV,
   providersFromEnv,
+  Requesty,
   ZAI,
 } from "../src/index.js";
 import { classify, DAILY_QUOTA_RETRY, ModelNotFound, QuotaExhausted, RateLimited } from "../src/errors.js";
@@ -225,15 +229,15 @@ it("Cloudflare's daily allowance rests the key for an hour", async () => {
 
 it("Z.ai 429 benches only that model", async () => {
   const calls = mockFetch((_url, body) =>
-    body.model === "glm-4.7-flash"
+    body.model === "glm-4.5-flash" // the first model tried
       ? new Response(JSON.stringify({ error: { code: "1302", message: "Rate limit reached for requests" } }), { status: 429 })
       : new Response(OK("ok", body.model), { status: 200 }),
   );
   const p = new ZAI("zk");
   const llm = new FreeLLM([p]);
-  expect((await llm.chat("a")).model).toBe("glm-4.5-flash");
-  expect((await llm.chat("b")).model).toBe("glm-4.5-flash"); // the benched model isn't retried
-  expect(calls.map((c) => c.model)).toEqual(["glm-4.7-flash", "glm-4.5-flash", "glm-4.5-flash"]);
+  expect((await llm.chat("a")).model).toBe("glm-4.7-flash");
+  expect((await llm.chat("b")).model).toBe("glm-4.7-flash"); // the benched model isn't retried
+  expect(calls.map((c) => c.model)).toEqual(["glm-4.5-flash", "glm-4.7-flash", "glm-4.7-flash"]);
   expect(calls[0].url).toBe(ZAI_CHAT);
   expect(p.keys[0].cooldownUntil).toBe(0); // the key itself stays hot
 });
@@ -266,3 +270,71 @@ it("Gemini daily quota rests the model despite a short retryDelay", async () => 
   expect(classify(401, null, '{"error":{"status":"UNAUTHENTICATED","details":[{"reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}]}}', "google")).toBeInstanceOf(AuthError);
 });
 
+it("Requesty is free-only", () => {
+  const p: any = new Requesty("rk");
+  expect(p.url).toBe("https://router.requesty.ai/v1/chat/completions");
+  expect(p.headers("rk").Authorization).toBe("Bearer rk");
+  expect([p.discover, p.discoverFreeOnly, p.freeOnly]).toEqual([true, true, true]);
+  expect(p.resolveModels("chat:tools")[0]).toBe("nvidia/nemotron-3.5-lightning-30b-a3b");
+  expect(p.resolveModels("vision")).toEqual(["google/gemma-4-31b-it"]);
+  expect(() => p.resolveModels("openai/gpt-5")).toThrow(ConfigError); // in the same catalog, billed
+  expect((new Requesty("rk", { tier: "credit" }) as any).rpd).toBe(1000);
+});
+
+it("providersFromEnv picks up Requesty", () => {
+  process.env.REQUESTY_API_KEY = "rk";
+  expect(providersFromEnv().map((p) => p.name)).toEqual(["requesty"]);
+});
+
+it("paid-only providers are never suggested", () => {
+  expect(PROVIDER_ENV.filter((s) => s.free === false).map((s) => s.name)).toEqual(["cerebras", "mistral"]);
+  let message = "";
+  try {
+    providersFromEnv();
+  } catch (e) {
+    message = (e as Error).message;
+  }
+  expect(message).toContain("GROQ_API_KEY");
+  expect(message).toContain("REQUESTY_API_KEY");
+  expect(message).not.toContain("MISTRAL_API_KEY");
+  expect(message).not.toContain("CEREBRAS_API_KEY");
+  process.env.MISTRAL_API_KEY = "mk"; // a key you already have is still used
+  expect(providersFromEnv().map((p) => p.name)).toEqual(["mistral"]);
+});
+
+it("built-in lists lead with models that answered on 2026-12-07", () => {
+  expect(new GoogleAIStudio("k").resolveModels("chat:large")[0]).toBe("gemini-3.6-flash");
+  expect((GoogleAIStudio as any).defaultModels.map((m: any) => m.id)).not.toContain("gemini-3.7-flash");
+  expect(new NIM("k").resolveModels("auto")[0]).toBe("nvidia/nemotron-3.5-bolt-e4b");
+  expect(new ZAI("k").resolveModels("auto")[0]).toBe("glm-4.5-flash");
+  const gone = new Set(["nvidia/nemotron-3-super-120b-a12b", "deepseek-ai/deepseek-v4.1-flash", "moonshotai/kimi-k2.6",
+    "openai/gpt-oss-20b", "@cf/meta/llama-3.1-8b-instruct-fp8", "poolside/laguna-s-2.1:free",
+    "nvidia/nemotron-3-super-120b-a12b:free", "thinkingmachines/inkling-small:free"]);
+  for (const cls of [NIM, CloudflareWorkersAI, OpenRouter, Kilo] as any[]) {
+    expect(cls.defaultModels.filter((m: any) => gone.has(m.id))).toEqual([]);
+  }
+});
+
+// Groq's two bodies for a tool call the model got wrong, as received on 2026-12-07
+const GROQ_TOOL_400S = [
+  `{"error":{"message":"Failed to call a function. Please adjust your prompt. See 'failed_generation' for more details.","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"<tool>"}}`,
+  `{"error":{"message":"tool call validation failed: parameters for tool get_weather did not match schema","type":"invalid_request_error"}}`,
+];
+
+it("a broken tool call is the model's failure, not a bad request", () => {
+  for (const body of GROQ_TOOL_400S) {
+    const err = classify(400, null, body, "groq") as ModelNotFound;
+    expect(err).toBeInstanceOf(ModelNotFound);
+    expect(err.gone).toBe(false); // next model; the model stays in rotation
+  }
+});
+
+it("Groq alone moves to its next model when one writes a broken tool call", async () => {
+  const calls = mockFetch((_url, body) =>
+    body.model === "qwen/qwen3.8-27b" ? new Response(GROQ_TOOL_400S[0], { status: 400 }) : new Response(OK("ok", body.model), { status: 200 }),
+  );
+  const tools = [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }];
+  const llm = new FreeLLM([new Groq("gk", { discover: false })]); // before 0.5.3 this threw BadRequest
+  expect((await llm.chat("weather?", { model: "chat:tools", tools })).model).toBe("openai/gpt-oss-120b");
+  expect(calls.map((c) => c.model)).toEqual(["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]);
+});

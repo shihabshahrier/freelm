@@ -193,7 +193,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from .config import KEYLESS, PROVIDER_ENV, build_provider, env_keys, env_vars, keyless_mode
 
     configured = [(spec, env_keys(spec)) for spec in PROVIDER_ENV]
-    missing = [spec for spec, keys in configured if not keys]
+    # paid-only providers (Cerebras, Mistral) are checked when a key is set, never suggested
+    missing = [spec for spec, keys in configured if not keys and spec.free]
     have_keys = any(keys for _, keys in configured)
     check_keyless = keyless_mode(_keyless()) != "never"
     missing_json = [{"provider": s.name, "env": s.key_vars[0], "signup": s.signup_url} for s in missing]

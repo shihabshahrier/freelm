@@ -133,6 +133,11 @@ const TOO_BIG_HINTS = [
   "context", "too long", "too large", "reduce the length", "maximum length",
   "token limit", "tokens per minute",
 ];
+// The model wrote a tool call the provider could not accept (Groq: code
+// "tool_use_failed", "Failed to call a function", "tool call validation
+// failed"). The request is fine and the same model often succeeds next time, so
+// this is that model's failure: try the next model, do not blame the request.
+const TOOL_GENERATION_HINTS = ["tool_use_failed", "failed to call a function", "tool call validation failed"];
 // Bad-key errors some providers send as 400 (Google: API_KEY_INVALID).
 const AUTH_HINTS = [
   "api key not valid", "api_key_invalid", "api key expired", "api_key_expired",
@@ -195,7 +200,7 @@ export function classify(status: number, headers: Record<string, string> | null 
   }
   if (status === 400 || status === 413 || status === 422) {
     if (low.includes("model") && has(low, GONE_HINTS)) return new ModelNotFound(provider, status, msg, true, has(low, RETIRED_HINTS));
-    if (status === 413 || has(low, TOO_BIG_HINTS) || low.includes("model")) {
+    if (status === 413 || has(low, TOO_BIG_HINTS) || low.includes("model") || has(low, TOOL_GENERATION_HINTS)) {
       return new ModelNotFound(provider, status, msg); // too big / unsupported for this model only
     }
   }

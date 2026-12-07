@@ -17,6 +17,7 @@ import {
   OpenRouter,
   OVHcloud,
   Provider,
+  Requesty,
   ZAI,
 } from "./providers/index.js";
 import { env } from "./runtime.js";
@@ -30,6 +31,9 @@ export interface ProviderEnv {
   signupUrl: string; // where to get a free key
   /** Extra constructor options from the env: { option: [VAR, ...] }, first non-empty VAR wins. */
   optionVars?: Record<string, string[]>;
+  /** false = the provider has no free tier today (Cerebras, Mistral): a key you
+   * already have still works, but setup hints never suggest signing up for one. */
+  free?: boolean;
 }
 
 // Order = default provider order for fromEnv().
@@ -45,9 +49,9 @@ export const PROVIDER_ENV: ProviderEnv[] = [
   { name: "groq", cls: Groq, keyVars: ["GROQ_API_KEY", "FREELM_GROQ_KEYS"],
     tierVar: "FREELM_GROQ_TIER", signupUrl: "https://console.groq.com/keys" },
   { name: "cerebras", cls: Cerebras, keyVars: ["CEREBRAS_API_KEY", "FREELM_CEREBRAS_KEYS"],
-    tierVar: "FREELM_CEREBRAS_TIER", signupUrl: "https://cloud.cerebras.ai" },
+    tierVar: "FREELM_CEREBRAS_TIER", signupUrl: "https://cloud.cerebras.ai", free: false },
   { name: "mistral", cls: Mistral, keyVars: ["MISTRAL_API_KEY", "FREELM_MISTRAL_KEYS"],
-    tierVar: "FREELM_MISTRAL_TIER", signupUrl: "https://console.mistral.ai/api-keys" },
+    tierVar: "FREELM_MISTRAL_TIER", signupUrl: "https://console.mistral.ai/api-keys", free: false },
   { name: "zai", cls: ZAI, keyVars: ["ZAI_API_KEY", "FREELM_ZAI_KEYS"],
     tierVar: "FREELM_ZAI_TIER", signupUrl: "https://z.ai/manage-apikey/apikey-list" },
   { name: "cohere", cls: Cohere, keyVars: ["COHERE_API_KEY", "CO_API_KEY", "FREELM_COHERE_KEYS"],
@@ -55,6 +59,8 @@ export const PROVIDER_ENV: ProviderEnv[] = [
   { name: "cloudflare", cls: CloudflareWorkersAI, keyVars: ["CLOUDFLARE_API_TOKEN", "FREELM_CLOUDFLARE_KEYS"],
     tierVar: "FREELM_CLOUDFLARE_TIER", signupUrl: "https://dash.cloudflare.com/profile/api-tokens",
     optionVars: { accountId: ["CLOUDFLARE_ACCOUNT_ID"] } },
+  { name: "requesty", cls: Requesty, keyVars: ["REQUESTY_API_KEY", "FREELM_REQUESTY_KEYS"],
+    tierVar: "FREELM_REQUESTY_TIER", signupUrl: "https://app.requesty.ai" },
   { name: "kilo", cls: Kilo, keyVars: ["KILO_API_KEY", "FREELM_KILO_KEYS"],
     tierVar: "FREELM_KILO_TIER", signupUrl: "https://app.kilo.ai" },
 ];
@@ -137,7 +143,7 @@ export function providersFromEnv(keyless?: KeylessArg): Provider[] {
   if (!provs.length) {
     throw new ConfigError(
       "no provider keys found in environment. Set at least one of " +
-        PROVIDER_ENV.filter((s) => s.cls !== Kilo).map((s) => s.keyVars[0]).join(", ") +
+        PROVIDER_ENV.filter((s) => s.cls !== Kilo && s.free !== false).map((s) => s.keyVars[0]).join(", ") +
         " (free keys: run `freelm doctor` for signup links), or set FREELM_KEYLESS=1 to use " +
         "keyless public endpoints (Kilo Gateway, OVHcloud).",
     );

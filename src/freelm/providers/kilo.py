@@ -21,10 +21,10 @@ class Kilo(Provider):
     # anonymous: ~200 requests/hour per IP -> pace to 3/min
     TIERS: Dict[str, Dict[str, Any]] = {"free": {"rpm": 3, "rpd": None}}
 
-    # Free routes answering keyless on 2026-10-09; discovery replaces the list.
+    # Free routes answering keyless on 2026-12-07; discovery replaces the list.
     DEFAULT_MODELS = [
-        ModelSpec("poolside/laguna-s-2.1:free", ("chat", "tools"), ctx=262144),
-        ModelSpec("nvidia/nemotron-3-super-120b-a12b:free", ("chat", "large", "tools", "reasoning"), ctx=262144),
+        ModelSpec("nvidia/nemotron-3.5-super-vl:free", ("chat", "large", "tools", "vision", "reasoning"), ctx=1000000),
+        ModelSpec("nvidia/nemotron-3.5-lightning:free", ("chat", "fast", "tools", "reasoning"), ctx=1000000),
         ModelSpec("kilo-auto/free", ("chat", "tools", "reasoning"), ctx=256000),
         ModelSpec("openrouter/free", ("chat",), ctx=200000),
     ]

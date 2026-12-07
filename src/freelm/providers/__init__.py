@@ -9,6 +9,7 @@ from .mistral import Mistral
 from .nim import NIM
 from .openrouter import OpenRouter
 from .ovh import OVHcloud
+from .requesty import Requesty
 from .zai import ZAI
 
 __all__ = [
@@ -25,4 +26,5 @@ __all__ = [
     "ZAI",
     "Cohere",
     "CloudflareWorkersAI",
+    "Requesty",
 ]

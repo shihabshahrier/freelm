@@ -30,17 +30,17 @@ class CloudflareWorkersAI(Provider):
     # allowance is the real limit
     TIERS: Dict[str, Dict[str, Any]] = {"free": {"rpm": 300, "rpd": None}}
 
-    # Free-plan models on 2026-10-09 (workers-ai/models), non-thinking first.
+    # Free-plan models, non-thinking first; each answered chat (and tools or an
+    # image where tagged) on 2026-12-07. llama-3.1-8b-instruct-fp8 is retired (410).
     DEFAULT_MODELS = [
         ModelSpec("@cf/meta/llama-4-scout-17b-16e-instruct", ("chat", "tools", "vision"), ctx=131000),
         ModelSpec("@cf/mistralai/mistral-small-3.1-24b-instruct", ("chat", "tools"), ctx=128000),
         ModelSpec("@cf/openai/gpt-oss-120b", ("chat", "large", "tools", "reasoning"), ctx=128000),
         ModelSpec("@cf/qwen/qwen3.8-27b", ("chat", "tools", "vision", "reasoning"), ctx=262144),
-        ModelSpec("@cf/google/gemma-4-26b-a4b-it", ("chat", "tools", "vision", "reasoning"), ctx=256000),
+        ModelSpec("@cf/google/gemma-4-26b-a4b-it", ("chat", "tools", "reasoning"), ctx=256000),
         ModelSpec("@cf/zai-org/glm-4.7-flash", ("chat", "fast", "tools", "reasoning"), ctx=131072),
         ModelSpec("@cf/meta/llama-3.3-70b-instruct-fp8-fast", ("chat", "large"), ctx=24000),
         ModelSpec("@cf/openai/gpt-oss-20b", ("chat", "small", "fast", "tools", "reasoning"), ctx=128000),
-        ModelSpec("@cf/meta/llama-3.1-8b-instruct-fp8", ("chat", "small", "fast"), ctx=32000),
     ]
 
     # Many models (Llama, gpt-oss, Mistral, Granite) default to 256 output

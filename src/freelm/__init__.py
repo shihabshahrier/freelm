@@ -47,6 +47,7 @@ from .providers import (
     OpenRouter,
     OVHcloud,
     Provider,
+    Requesty,
 )
 from .registry import ModelSpec
 
@@ -74,6 +75,7 @@ __all__ = [
     "ZAI",
     "Cohere",
     "CloudflareWorkersAI",
+    "Requesty",
     "ModelSpec",
     "Message",
     "ChatRequest",

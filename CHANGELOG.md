@@ -3,6 +3,61 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.5.3] - 2026-12-07
+
+Every built-in model list was re-checked with live keys: each id was sent a
+chat, a tool call where it is tagged `tools` and an image where it is tagged
+`vision`. Two months after 0.5.2, a quarter of the listed ids were dead.
+
+### Fixed
+- **Groq never served a tool call.** Groq's `/models` says nothing about
+  capabilities, so discovery replaced the built-in entries with bare ones and
+  every Groq model lost its `tools` tag: `chat:tools` skipped Groq, and with
+  Groq as the only provider it failed at once with "none ready". Where a
+  catalog is silent, a discovered model now keeps the `tools`/`vision` tags of
+  the built-in entry with the same id. A catalog that does describe
+  capabilities still wins.
+- **NVIDIA NIM was close to unusable.** Four of the six built-in ids reached
+  end of life between 2026-10-03 and 2026-11-18 (HTTP 410) and a fifth hung, so
+  a call ran through dead models into a timeout. The list is now eight ids that
+  each answered a chat and a tool call on a free key.
+- **OpenRouter and Kilo: `auto` led with a model that cannot chat.**
+  `scaledown/toolcall:free` is a tool-call decoder and answers plain chat with
+  HTTP 400, costing a round trip on every call. A catalog entry that accepts
+  exactly `tools` and `tool_choice` is no longer treated as a chat model. Both
+  fallback lists are refreshed (three of OpenRouter's seven and two of Kilo's
+  four were gone).
+- **Gemini:** `gemini-3.6-flash` leads the large models; `gemini-3.7-flash` is
+  removed (it left Google's free list and hung for 25 s or more in three checks
+  of four); `gemini-3.8-flash` is added.
+- **Cloudflare Workers AI:** the retired `llama-3.1-8b-instruct-fp8` (410) is
+  removed, and Gemma 4 loses its `vision` tag (an image request got HTTP 400).
+- **Z.ai:** `glm-4.5-flash` is tried first; `glm-4.7-flash` and
+  `glm-4.6v-flash` answered 429 code 1305 ("temporarily overloaded") in every
+  check.
+- **A broken tool call no longer fails the request.** Groq sometimes rejects
+  the tool call its own model wrote (400 `tool_use_failed`, "tool call
+  validation failed"). That was read as a bad request, so with Groq alone the
+  call raised. It is now that model's failure and the next model is tried.
+- A model whose whole context is under 8K tokens (Groq's Arabic `allam-2-7b`,
+  4K) ranks last for `auto` instead of second.
+
+### Added
+- **Requesty** (`REQUESTY_API_KEY`): its zero-priced models, four today (Gemma 4
+  31B and three Nemotron models), all with tool calling; 200 requests/day and
+  20/minute on a new account with no card. Free-only by guard like OpenRouter:
+  a paid id raises `ConfigError`. Discovery reads the catalog's top-level
+  prices and `supports_*` flags.
+
+### Changed
+- **Mistral is no longer listed as free.** Its free plan stopped covering the
+  API: a key from a free account answers HTTP 402 "You need a subscription to
+  access this API". A Mistral key still works for an account that pays, but
+  `freelm doctor` and the no-keys error no longer suggest signing up for
+  Mistral or Cerebras (`ProviderEnv.free` is false for both).
+- Cloudflare Workers AI, Z.ai and Cohere are no longer marked beta: each was
+  checked with a live key.
+
 ## [0.5.2] - 2026-10-10
 
 ### Fixed

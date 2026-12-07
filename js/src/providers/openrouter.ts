@@ -12,15 +12,16 @@ export class OpenRouter extends Provider {
     credit: { rpm: 20, rpd: 1000 }, // >= $10 lifetime credit
   };
   // Free model ids churn constantly; these were listed as free in the public
-  // catalog on 2026-10-09 (diverse upstreams, so one throttle still fails over).
-  // Live discovery replaces this list at runtime.
+  // catalog on 2026-12-07 (three of the seven listed in October were gone).
+  // Diverse upstreams, so one throttle still fails over. Live discovery
+  // replaces this list at runtime.
   static defaultModels: ModelSpec[] = [
-    modelSpec("google/gemma-4-31b-it:free", ["chat", "large", "tools", "vision"], 262144),
-    modelSpec("nvidia/nemotron-3-super-120b-a12b:free", ["chat", "large", "tools", "reasoning"], 262144),
-    modelSpec("google/gemma-4-26b-a4b-it:free", ["chat", "fast", "tools", "vision"], 262144),
-    modelSpec("nvidia/nemotron-3.5-lightning:free", ["chat", "fast", "tools"], 1000000),
-    modelSpec("poolside/laguna-s-2.1:free", ["chat", "tools"], 262144),
-    modelSpec("thinkingmachines/inkling-small:free", ["chat", "small", "fast", "tools", "vision"], 1048576),
+    modelSpec("nvidia/nemotron-3.5-super-vl:free", ["chat", "large", "tools", "vision", "reasoning"], 1000000),
+    modelSpec("nvidia/nemotron-3.5-lightning:free", ["chat", "fast", "tools", "reasoning"], 1000000),
+    modelSpec("google/gemma-4-31b-it:free", ["chat", "large", "tools", "vision", "reasoning"], 262144),
+    modelSpec("google/gemma-4-26b-a4b-it:free", ["chat", "fast", "tools", "vision", "reasoning"], 262144),
+    modelSpec("particle-ai/particle-1:free", ["chat", "tools", "vision", "reasoning"], 1048576),
+    modelSpec("recursive/flint-v1.1:free", ["chat", "tools", "reasoning"], 262144),
     // OpenRouter's own router across whatever free models are up right now
     modelSpec("openrouter/free", ["chat"], 200000),
   ];

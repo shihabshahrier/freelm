@@ -2,7 +2,7 @@
 
 Free, always-up LLM client + gateway pooling free-tier providers (OpenRouter,
 Google AI Studio, NVIDIA NIM, Groq, Cerebras, Mistral, Z.ai, Cohere, Cloudflare
-Workers AI; keyless Kilo/OVHcloud on request) behind one
+Workers AI, Requesty; keyless Kilo/OVHcloud on request) behind one
 OpenAI-compatible API with key rotation, cross-provider failover, circuit
 breaking, quota-aware routing, and live model discovery.
 
@@ -88,7 +88,8 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `transient_scope` (Gemini "high demand") bench the model; 404/410 and
   400/422 "decommissioned/no longer..." `ModelNotFound(gone=True)` → bench the
   model for an hour (capability 404s like "no endpoints support tool use" are
-  `gone=False`); 413 / "context too long" / other 400s mentioning "model" →
+  `gone=False`); 413 / "context too long" / a tool call the model got wrong (Groq
+  `tool_use_failed`) / other 400s mentioning "model" →
   `ModelNotFound(gone=False)`, next model; any other 4xx (incl. OpenRouter
   moderation 403) → `BadRequest`: skip that *provider*, no breaker penalty,
   and raise only once 2 distinct providers rejected the request (or every
@@ -116,9 +117,10 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   Resolution order = `ModelSpec.priority` (stable), then provider `prefer=`
   patterns; `Provider.resolve_models` also accepts a *list* of aliases (per-call
   fallback chain, deduped in order).
-- **Free guard**: providers with `free_only=True` (OpenRouter, Kilo, Z.ai) reject a
+- **Free guard**: providers with `free_only=True` (OpenRouter, Requesty, Kilo, Z.ai) reject a
   concrete id unless it is `:free` or listed free (`ModelSpec.free`, from
-  discovery: `:free`, Kilo `isFree`, or zero pricing). Aliases never resolve to
+  discovery: `:free`, Kilo `isFree`, zero pricing, or Requesty's zero
+  `input_price`/`output_price`). Aliases never resolve to
   a paid model there. Z.ai has no discovery: its explicit list holds only the
   free Flash models, so every other GLM id is refused. Other providers keep
   `free_only=False` (whole account is free-tier).
@@ -138,7 +140,9 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   errors exit 2, other freelm errors exit 1. `doctor` sends one tiny chat per
   key (`/models` returns 200 for dead keys on several providers, so it can't be
   trusted) and prints a fix + signup link per failure; the provider table
-  (`PROVIDER_ENV`) lives in `config`. `option_vars`/`optionVars` feed extra
+  (`PROVIDER_ENV`) lives in `config`. `ProviderEnv.free` is False for providers
+  with no free tier today (Cerebras, Mistral): a configured key is still used
+  and checked, but setup hints and the no-keys error never suggest them. `option_vars`/`optionVars` feed extra
   constructor options from the env (Cloudflare's `CLOUDFLARE_ACCOUNT_ID`, which
   is part of its URL) through `build_provider`/`buildProvider` — used by both
   `from_env` and `doctor`; a missing required option skips that provider with a
@@ -148,6 +152,13 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   fetch `GET /models` on first use; resolution is live → disk cache
   (`~/.cache/freelm`, TTL 1 h, 0600) → hardcoded `DEFAULT_MODELS` fallback. A
   cached list yielding zero usable specs must fall through to a live fetch.
+  Where a catalog says nothing about capabilities (Groq, Cerebras, OVHcloud), a
+  discovered model keeps the `tools`/`vision` tags of the built-in entry with
+  the same id (`_inherit_known_capabilities`/`inheritKnownCapabilities`): without
+  that, `chat:tools` skipped Groq entirely until 0.5.3. A catalog that does
+  describe capabilities wins. An entry accepting exactly `tools` + `tool_choice`
+  is a tool-call decoder, not a chat model, and is dropped; a model with a
+  context under 8K ranks last.
 - **Streaming:** one SSE decoder per language (`_SSE` / `SSE`: comments,
   multi-line `data:`, CR/LF/CRLF, `[DONE]` ends the stream). The core yields
   raw `chat.completion.chunk` dicts (`stream_chunks`/`astream_chunks`/
@@ -191,6 +202,9 @@ first (which keys work today), then `examples/e2e_smoke.py` /
 - Versions are single-sourced: `src/freelm/_version.py` (hatchling reads it;
   UA derives from it) and `js/src/version.ts` (must match `js/package.json`,
   enforced by a vitest case). Bump version + CHANGELOG.md together.
+- Built-in model lists go stale fast (four of six NIM ids were retired in two
+  months): before a release, send every id a chat, a tool call where it is
+  tagged `tools` and an image where it is tagged `vision`, with real keys.
 - Provider tier limits (rpm/rpd) are dated heuristics — when touching them,
   update the "verified YYYY-MM" comments.
 - Tests: respx (Python) / `vi.stubGlobal("fetch", ...)` (TS). No real network
