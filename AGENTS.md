@@ -32,6 +32,8 @@ same commit, with tests in both.** File mapping is 1:1:
 | `_state.py`             | `state.ts`             |
 | `_cli.py` + `__main__.py` | `cli.ts` (+ `bin/freelm.mjs`) |
 | `server.py`             | `server.ts`            |
+| `anthropic_compat.py`   | `anthropic.ts`         |
+| `claude_code.py`        | `claude.ts`            |
 | `_version.py`           | `version.ts`           |
 | —                       | `runtime.ts` (TS-only: env / Node built-ins without static `node:` imports) |
 
@@ -136,7 +138,7 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   one JSON schema shared by both languages (`provider:sha256(key)[:12]` →
   rpd/cooldown/disabled with wall-clock timestamps). Never write raw keys.
 - **CLI** (`_cli.py`/`cli.ts`): stdlib/zero-dep only (argparse /
-  `util.parseArgs`); commands `chat|models|health|doctor|serve`; config/usage
+  `util.parseArgs`); commands `chat|models|health|doctor|serve|claude`; config/usage
   errors exit 2, other freelm errors exit 1. `doctor` sends one tiny chat per
   key (`/models` returns 200 for dead keys on several providers, so it can't be
   trusted) and prints a fix + signup link per failure; the provider table
@@ -176,6 +178,34 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `ThreadingHTTPServer`, every request handed to one `AsyncFreeLLM` on a
   private loop thread (single-loop safety). TS: `node:http` loaded via
   `runtime.builtin()`; client disconnects abort upstream through `signal`.
+- **Anthropic Messages** (`anthropic_compat.py`/`anthropic.ts`): `serve` also
+  answers `POST /v1/messages` and `/v1/messages/count_tokens`. The module is
+  translation only (request -> chat request, response or chunks -> message or
+  SSE events), no I/O. Rules that came from live runs with Claude Code: tool
+  calls are buffered and sent whole at the end of a stream (free models break
+  argument JSON; broken JSON becomes `{}` so the client's own validation
+  answers the model); `max_tokens` is capped (16384) because a budget sized for
+  Claude is refused by many free models; every provider busy is 529
+  `overloaded_error`, which Anthropic clients retry (every key refused is 401
+  and too long for every model is 400 "prompt is too long", but only when no
+  provider is merely cooling down); consecutive turns of one role are merged
+  first, or tool results end up after user text; a Claude model id with
+  tools maps to `chat:tools`, a Haiku id without tools to `chat:fast`; server
+  tools, thinking blocks and PDFs are dropped, never faked. Errors on these
+  routes use Anthropic's error shape, including auth and body errors.
+- **`claude`** (`claude_code.py`/`claude.ts`): private endpoint on 127.0.0.1
+  with a one-time token, then the `claude` binary as a child with
+  `ANTHROPIC_BASE_URL` (no `/v1`) and `ANTHROPIC_AUTH_TOKEN`. Never write to
+  Claude Code's config. No model variables are set unless `--model` is given
+  (a made-up id makes Claude Code print an unrecognized-model warning).
+  SIGTERM/SIGHUP are passed to the child, SIGINT is not (the terminal already
+  delivers Ctrl+C to it). On Windows, arguments must never reach a `cmd.exe`
+  command line (`%NAME%` and quotes in a prompt are run or expanded): a
+  `.cmd` shim is resolved to the script behind it, or refused with arguments.
+  Before a release that touches either, run a real `freelm claude -p` task that
+  writes and reads a file with each provider ALONE (temp `CLAUDE_CONFIG_DIR`):
+  failover hides a provider that cannot serve it. That is how the Gemini
+  thought-signature 400 was found (see `providers/google.py`).
 - **TS timeouts:** `fetch` doesn't bound body reads. Non-stream: one timer
   spans headers *and* body, bounded by the call's remaining deadline. Streams:
   a headers timer, then each `reader.read()` raced against an inactivity timer

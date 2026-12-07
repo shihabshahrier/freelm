@@ -69,6 +69,16 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-fallback", action="store_true",
                    help="don't serve unknown model ids (e.g. a tool's default 'gpt-4o') with 'auto'")
     s.add_argument("--quiet", action="store_true", help="no per-request log lines")
+
+    k = sub.add_parser("claude", allow_abbrev=False,
+                       help="run Claude Code on free models (every other argument is passed to `claude`)")
+    k.add_argument("--model", default=os.getenv("FREELM_CLAUDE_MODEL") or None,
+                   help="pin Claude Code to one alias or model id (default: freelm picks per request)")
+    k.add_argument("--fast-model", default=os.getenv("FREELM_CLAUDE_FAST_MODEL") or None,
+                   help="model for its small background calls (default: a fast one)")
+    k.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
+    k.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
+    k.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
     return p
 
 
@@ -270,7 +280,23 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_claude(args: argparse.Namespace) -> int:
+    from .claude_code import _strip_separator, run_claude
+    from .config import providers_from_env
+
+    return run_claude(
+        _strip_separator(args.passthrough),
+        providers_from_env(_keyless()),
+        model=args.model,
+        fast_model=args.fast_model,
+        port=args.port,
+        log_file=args.log,
+        strategy=args.strategy,
+    )
+
+
 _COMMANDS = {
+    "claude": _cmd_claude,
     "chat": _cmd_chat,
     "models": _cmd_models,
     "health": _cmd_health,
@@ -281,7 +307,11 @@ _COMMANDS = {
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args, rest = parser.parse_known_args(argv)
+    if args.command == "claude":
+        args.passthrough = rest  # everything freelm does not know is Claude Code's
+    elif rest:
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
     if not args.command:
         parser.print_help()
         return 0
