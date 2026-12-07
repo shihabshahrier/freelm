@@ -3,7 +3,7 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
-## [0.7.1] - 2026-12-09
+## [0.7.1] - 2026-12-08
 
 ### Changed
 - **`freelm claude` and `freelm codex` no longer hand your provider keys to
