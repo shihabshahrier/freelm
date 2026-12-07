@@ -26,6 +26,23 @@ All notable changes to `freelm` are documented here. Format follows
   retried. The endpoint keeps no state: `previous_response_id` is refused,
   and hosted tools (web search, file search) and reasoning items are dropped.
 
+### Fixed
+- **Multi-line tool arguments were thrown away on `/v1/messages`.** A model
+  that wrote a real newline or tab inside a JSON string (a multi-line shell
+  command, a patch) had its arguments rejected and replaced by `{}`. They are
+  now read as written, on both endpoints.
+- **A malformed provider reply could drop the connection (Python).** A
+  `tool_calls` value that was not a list, or a fault while translating the
+  reply, ended the request with no HTTP answer. It is now a 500 in the
+  route's error shape, or an error event at the end of a stream.
+- **`NaN` or `Infinity` in tool arguments produced invalid JSON (Python)**,
+  which no client can parse. Such arguments, and ones nested more than 100
+  levels deep, become `{}`.
+- **Windows launch rule**: a file name ending in `.cmd.` or `.cmd ` is still
+  a batch file, and a `node` that resolves to a `.cmd`/`.bat` shim is refused,
+  so arguments never reach a `cmd.exe` command line (`freelm claude` and
+  `freelm codex`).
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
