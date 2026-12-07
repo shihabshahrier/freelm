@@ -63,6 +63,24 @@ const { text } = await generateText({ model: freelm("auto"), prompt: "hi" });
 Embed it instead of using the CLI: `import { serve } from "freelm"; await serve({ port: 4000 });`. It binds to
 localhost; set `apiKey` / `--api-key` before exposing it.
 
+## Claude Code on free models
+
+```bash
+npx freelm claude                          # Claude Code, answered by your free keys
+npx freelm claude -p "explain this repo"   # every other argument goes to `claude`
+```
+
+Starts the router on a private local port with a one-time token and runs
+[Claude Code](https://claude.com/claude-code) pointed at it, for that one process: nothing is written to its settings
+and your Claude login is left as it was. Calls with tools go to a free model that can call tools, small background
+calls to a fast one; `--model large` pins every call and `--log FILE` records which model served each request.
+
+`npx freelm serve` answers the same Anthropic Messages API (`POST /v1/messages`, streaming and tool use included, and
+`/v1/messages/count_tokens`): set `ANTHROPIC_BASE_URL=http://127.0.0.1:4000` (no `/v1`) and any
+`ANTHROPIC_AUTH_TOKEN`. Free models are not Claude, and web search, extended thinking, PDF input and prompt caching
+are not available there: the [main README](https://github.com/shihabshahrier/freelm#claude-code-on-free-models) lists
+what was tested and what to expect. freelm is not affiliated with Anthropic.
+
 ## Usage
 
 ```ts
@@ -148,6 +166,7 @@ overloaded models on the first 404/410/503 instead of retrying them.
 npx freelm chat "explain failover in one line" --model chat:fast --stream
 npx freelm doctor [--json]
 npx freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-fallback]
+npx freelm claude [--model MODEL] [--log FILE] [claude arguments...]
 npx freelm models --provider groq
 npx freelm health
 ```

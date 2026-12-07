@@ -17,7 +17,7 @@ keywords = [
     "openrouter", "gemini", "gemini-api", "google-ai-studio", "groq", "cerebras", "mistral",
     "nvidia-nim", "cohere", "cloudflare-workers-ai", "zai", "glm", "kilo", "requesty", "no-api-key",
     "litellm-alternative", "openrouter-alternative", "llm-failover", "llm-fallback", "failover", "fallback", "rate-limit", "circuit-breaker", "key-rotation",
-    "streaming", "tool-calling", "model-discovery", "cli",
+    "streaming", "tool-calling", "model-discovery", "cli", "claude-code", "anthropic-api", "anthropic-compatible",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

@@ -3,6 +3,55 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.6.0] - 2026-12-08
+
+### Added
+- **`freelm claude`: Claude Code on free models.** Starts the router on a
+  private local port with a one-time token and runs the `claude` command
+  pointed at it; every other argument is passed through (`freelm claude -p
+  "..."`). The redirect is a few environment variables on that one process:
+  Claude Code's settings and login are not touched. `--model` pins every call,
+  `--fast-model` the small background calls, `--log FILE` records which model
+  served each request. Python and Node (`npx freelm claude`).
+- **`freelm serve` speaks the Anthropic Messages API**: `POST /v1/messages`
+  (streaming, tool use, images) and `POST /v1/messages/count_tokens`, next to
+  the OpenAI routes, for the Anthropic SDKs and any tool that takes
+  `ANTHROPIC_BASE_URL`. A Claude model id is served by a tool-capable free
+  model when the call carries tools, a fast one for Haiku-class background
+  calls, else by the fallback model; aliases and listed ids are used as given.
+  Tool calls are checked and sent whole; when every provider is busy the
+  answer is 529 `overloaded_error`, which Anthropic clients retry; every key
+  refused is 401 and a prompt too long for every model is 400 "prompt is too
+  long", so neither is retried for minutes. Server-side
+  tools (web search), thinking, PDF input and prompt caching are not available
+  on free models and are dropped; token counts are estimates.
+
+### Fixed
+- **Gemini rejected any conversation holding a tool call it had not signed.**
+  Gemini 3 answers 400 "Function call is missing a thought_signature" when a
+  tool call in the history arrives without the signature it was issued with.
+  That hit every client that does not send `extra_content` back, and every
+  failover to Gemini after another provider had made the call. The Google
+  provider now adds the placeholder Google documents for this case.
+- **`freelm serve` let a web page spend your quota.** The JSON check looked
+  for `application/json` anywhere in the Content-Type header, so
+  `text/plain; charset=application/json`, which a browser sends cross-origin
+  without a preflight, got through to a server running without `--api-key`.
+  The media type itself is now compared. The page could not read the answer.
+- `freelm serve` (Python) printed a traceback when a client left before the
+  answer was ready, and kept reading from the provider when a streaming client
+  reset the connection before the first token.
+- `freelm serve` logs why a request failed, not only the error class.
+
+Checked with Claude Code 2.1.332, each provider alone, on a task that writes a
+file and reads it back: Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and
+Requesty complete it. Groq's free tier cannot take Claude Code's main request
+(about 17,000 tokens, above the free per-minute token allowance; it answers
+413 and the call moves on), and Cloudflare's model wrote the tool call as text.
+On Windows the launcher never passes arguments through `cmd.exe`: with npm's
+`claude.cmd` it starts the script behind the shim directly. That path is
+covered by tests but was not run on a Windows machine.
+
 ## [0.5.3] - 2026-12-07
 
 Every built-in model list was re-checked with live keys: each id was sent a

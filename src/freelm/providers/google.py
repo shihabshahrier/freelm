@@ -8,10 +8,19 @@ defaults for flash-class models. Tier 1 (billing enabled) lifts them sharply.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from ..registry import ModelSpec
 from .base import Provider
+
+# https://ai.google.dev/gemini-api/docs/thought-signatures
+_NO_SIGNATURE = "skip_thought_signature_validator"
+
+
+def _signed(call: Any) -> bool:
+    extra = call.get("extra_content") if isinstance(call, dict) else None
+    google = extra.get("google") if isinstance(extra, dict) else None
+    return isinstance(google, dict) and bool(google.get("thought_signature"))
 
 
 class GoogleAIStudio(Provider):
@@ -47,6 +56,33 @@ class GoogleAIStudio(Provider):
         ModelSpec("gemini-3.8-flash", ("chat", "large", "tools", "vision", "reasoning"), ctx=1048576),
         ModelSpec("gemini-flash-latest", ("chat", "large", "tools", "vision", "reasoning"), ctx=1048576),
     ]
+
+    def adapt_payload(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        # Gemini 3 answers 400 "Function call is missing a thought_signature"
+        # when a tool call in the history arrives without the signature it was
+        # issued with: a call another provider made before a failover, or one a
+        # client passed back without `extra_content` (the Anthropic endpoint has
+        # nowhere to carry it). Google documents a placeholder for exactly
+        # that; it goes on the first call of each unsigned assistant turn.
+        msgs = body.get("messages")
+        if not isinstance(msgs, list):
+            return body
+        out: Optional[List[Any]] = None
+        for i, m in enumerate(msgs):
+            calls = m.get("tool_calls") if isinstance(m, dict) and m.get("role") == "assistant" else None
+            if not isinstance(calls, list) or not calls or not isinstance(calls[0], dict):
+                continue
+            if any(_signed(c) for c in calls):
+                continue
+            extra = calls[0].get("extra_content")
+            extra = dict(extra) if isinstance(extra, dict) else {}
+            google = dict(extra["google"]) if isinstance(extra.get("google"), dict) else {}
+            google["thought_signature"] = _NO_SIGNATURE
+            extra["google"] = google
+            if out is None:
+                out = list(msgs)
+            out[i] = {**m, "tool_calls": [{**calls[0], "extra_content": extra}, *calls[1:]]}
+        return body if out is None else {**body, "messages": out}
 
     def rate_limit_scope(self, body: str) -> str:
         # AI Studio quotas (RPM/TPM/RPD) are per model, so a 429 on one model

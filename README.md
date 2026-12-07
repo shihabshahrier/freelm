@@ -86,10 +86,45 @@ Or with Docker (image built on each release):
 docker run --rm -p 4000:4000 -e GEMINI_API_KEY=... -e FREELM_SERVER_KEY=change-me ghcr.io/shihabshahrier/freelm
 ```
 
-`GET /v1/models` lists the aliases plus every discovered free model; `GET /health` shows key state. A model id no
+`GET /v1/models` lists the aliases plus every discovered free model; `GET /health` shows key state; `POST /v1/messages`
+is the same router in Anthropic's format ([below](#claude-code-on-free-models)). A model id no
 free provider offers (a tool's default `gpt-4o`) is tried, then served by `auto` (`--no-fallback` to disable). Bound
 to localhost by default — if you expose it (`--host 0.0.0.0`, Docker on Linux), set `--api-key` so nobody else spends
 your quota. In code: `freelm.serve()` (Python) / `serve()` (JS).
+
+## Claude Code on free models
+
+```bash
+freelm claude                          # Claude Code, answered by your free keys   (npx freelm claude works too)
+freelm claude -p "explain this repo"   # every other argument goes to `claude`
+```
+
+`freelm claude` starts the router on a private local port with a one-time token and runs
+[Claude Code](https://claude.com/claude-code) pointed at it. The redirect is a few environment variables on that one
+process: nothing is written to Claude Code's settings, and your Claude login is left as it was. A call that carries
+tools goes to a free model that can call tools, the small background calls (titles, summaries) go to a fast one, and
+failover works as everywhere else. `--model large` (or any alias or id) pins every call; `--log FILE` records which
+model served each request.
+
+The same endpoint is part of `freelm serve`, for the Anthropic SDKs and any tool that speaks the Messages API:
+
+```bash
+freelm serve
+export ANTHROPIC_BASE_URL=http://127.0.0.1:4000   # no /v1
+export ANTHROPIC_AUTH_TOKEN=freelm                # any value, or your --api-key
+```
+
+It answers `POST /v1/messages` (streaming and tool use included) and `POST /v1/messages/count_tokens`.
+
+**What to expect.** Free models are not Claude: they are slower to finish multi-step work and make more mistakes
+with tools. Checked on 2026-12-07 with Claude Code 2.1.332, each provider on its own, a task that writes a file and
+reads it back worked on Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and Requesty. Groq's free tier cannot serve
+Claude Code's main loop (its instructions and tool list are about 17,000 tokens before you type a word, more than a
+free Groq account may send per minute), and the Cloudflare model wrote its tool call out as text. With several keys
+set, freelm moves past both. Not available on this endpoint: web search and other server-side tools, extended
+thinking, PDF input and prompt caching; token counts are estimates. Free daily quotas are small, so a long session
+will walk through your providers, and when every one is busy Claude Code shows "overloaded" and retries. freelm is
+not affiliated with Anthropic.
 
 ## Python
 
@@ -230,6 +265,7 @@ to `True`: paid ids raise `ConfigError` instead of billing you), `cache_ttl`. `l
 freelm chat "explain failover in one line" --model chat:fast --stream
 freelm doctor [--json]          # live-check every key, with fixes
 freelm serve [--port 4000] [--api-key KEY] [--cors]
+freelm claude [--model MODEL] [--log FILE] [claude arguments...]   # Claude Code on free models
 freelm models --provider groq   # live model list
 freelm health                   # this process's key state
 ```
@@ -250,7 +286,7 @@ the **library** for your own code, with the server optional:
 
 | Project | What it is | How freelm differs |
 |---------|------------|--------------------|
-| [OmniRoute](https://github.com/diegosouzapw/OmniRoute), [9Router](https://github.com/decolua/9router), [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi), [free-claude-code](https://github.com/Alishahryar1/free-claude-code) | Self-hosted gateways (dashboards, desktop apps) that pool free providers, mostly for coding agents | `pip`/`npm install` and call it from your code; nothing to host, no admin port or database to secure. `freelm serve` gives a local `/v1` endpoint when you want one |
+| [OmniRoute](https://github.com/diegosouzapw/OmniRoute), [9Router](https://github.com/decolua/9router), [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi), [free-claude-code](https://github.com/Alishahryar1/free-claude-code) | Self-hosted gateways (dashboards, desktop apps) that pool free providers, mostly for coding agents | `pip`/`npm install` and call it from your code; nothing to host, no admin port or database to secure. `freelm serve` gives a local `/v1` endpoint when you want one, and `freelm claude` runs Claude Code on it with nothing left running afterwards |
 | [freellmpool](https://github.com/0xzr/freellmpool) | Python library + proxy over free providers | freelm also ships a zero-dependency TypeScript package with the same behaviour (Node, Workers, browsers) |
 | [LiteLLM](https://github.com/BerriAI/litellm) | SDK + proxy for 100+ providers, paid and free | Better for paid production traffic. freelm is free-only, one dependency, with per-key quota state, free-model discovery and failover tuned to how free tiers break |
 | [any-llm](https://github.com/mozilla-ai/any-llm), [aisuite](https://github.com/andrewyng/aisuite), [llm](https://github.com/simonw/llm) | Unified interfaces across providers | They unify the API; freelm also pools keys, tracks free quotas and fails over when a free tier gives out |
@@ -289,6 +325,12 @@ requests an hour per IP. freelm counts each key's usage and moves to the next pr
 Run `freelm serve` and set the tool's OpenAI base URL to `http://127.0.0.1:4000/v1` with model `auto` — see the
 [table above](#use-free-llms-in-any-openai-compatible-tool). Tools that call the endpoint from their own servers need
 a public URL (for example a tunnel) plus `--api-key`.
+
+### Can I use Claude Code with free models?
+Yes: `pip install freelm`, set one or more free keys, and run `freelm claude`. It starts a local endpoint that speaks
+Anthropic's Messages API, points Claude Code at it for that one process, and serves each request from the free tiers
+of Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and the rest, with failover between them. Free models are weaker than
+Claude and their daily quotas are small; see [what to expect](#claude-code-on-free-models).
 
 ### How do I use free LLMs in Python or JavaScript?
 `pip install freelm` or `npm install freelm`, set one free key (e.g. `GEMINI_API_KEY`), then

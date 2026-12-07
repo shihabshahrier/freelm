@@ -2,6 +2,18 @@ import { ErrorScope } from "../errors.js";
 import { modelSpec, ModelSpec } from "../registry.js";
 import { Provider, TierLimit } from "./base.js";
 
+// https://ai.google.dev/gemini-api/docs/thought-signatures
+const NO_SIGNATURE = "skip_thought_signature_validator";
+
+function isObject(v: unknown): v is Record<string, any> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function signed(call: unknown): boolean {
+  return isObject(call) && isObject(call.extra_content) && isObject(call.extra_content.google)
+    && Boolean(call.extra_content.google.thought_signature);
+}
+
 /** Google AI Studio (Gemini) via its OpenAI-compatible endpoint. */
 export class GoogleAIStudio extends Provider {
   static providerName = "google";
@@ -34,6 +46,28 @@ export class GoogleAIStudio extends Provider {
     modelSpec("gemini-3.8-flash", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
     modelSpec("gemini-flash-latest", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
   ];
+
+  /** Gemini 3 answers 400 "Function call is missing a thought_signature" when a
+   * tool call in the history arrives without the signature it was issued with:
+   * a call another provider made before a failover, or one a client passed back
+   * without `extra_content` (the Anthropic endpoint has nowhere to carry it).
+   * Google documents a placeholder for exactly that; it goes on the first call
+   * of each unsigned assistant turn. */
+  adaptPayload(body: Record<string, any>): Record<string, any> {
+    const msgs = body.messages;
+    if (!Array.isArray(msgs)) return body;
+    let out: any[] | null = null;
+    msgs.forEach((m, i) => {
+      const calls = m && typeof m === "object" && m.role === "assistant" ? m.tool_calls : null;
+      if (!Array.isArray(calls) || !calls.length || !calls[0] || typeof calls[0] !== "object") return;
+      if (calls.some(signed)) return;
+      const extra = isObject(calls[0].extra_content) ? { ...calls[0].extra_content } : {};
+      extra.google = { ...(isObject(extra.google) ? extra.google : {}), thought_signature: NO_SIGNATURE };
+      out ??= [...msgs];
+      out[i] = { ...m, tool_calls: [{ ...calls[0], extra_content: extra }, ...calls.slice(1)] };
+    });
+    return out ? { ...body, messages: out } : body;
+  }
 
   /** AI Studio quotas (RPM/TPM/RPD) are per model, so a 429 on one model
    * leaves the others usable on the same key. */

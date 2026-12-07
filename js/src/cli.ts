@@ -5,6 +5,7 @@
  *   freelm health
  *   freelm doctor [--json]                    # live-check every key, with fixes
  *   freelm serve [--port 4000] [--api-key K]  # local OpenAI-compatible endpoint
+ *   freelm claude [-p "explain this repo"]    # Claude Code on free models
  *   freelm --version
  *
  * Keys come from the environment (same vars as the library). Zero deps.
@@ -38,6 +39,9 @@ usage:
   freelm doctor [--json]        live-check every configured key, with fixes
   freelm serve [--host 127.0.0.1] [--port 4000] [--api-key <k>] [--cors] [--no-fallback] [--quiet]
                                 local OpenAI-compatible endpoint (/v1/chat/completions, /v1/models)
+  freelm claude [--model <alias|id>] [--fast-model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
+                                run Claude Code on free models (every other argument is passed to \`claude\`;
+                                after \`--\`, all of them are)
   freelm --version
 
 strategies: ${STRATEGIES.join(" | ")}
@@ -257,7 +261,58 @@ async function cmdServe(argv: string[]): Promise<number> {
   return 0;
 }
 
+const CLAUDE_OPTIONS = new Set(["--model", "--fast-model", "--port", "--strategy", "--log"]);
+
+/** Split `freelm claude` arguments into freelm's options and Claude Code's, as
+ * argparse's parse_known_args does in the Python CLI: a known option is taken
+ * from anywhere before `--`; everything else, `--` onwards included, keeps its
+ * order and goes to Claude Code (stripSeparator then drops that first `--`). */
+function claudeArgs(argv: string[]): { values: Record<string, string>; rest: string[] } {
+  const values: Record<string, string> = {};
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = eq > 0 ? arg.slice(0, eq) : arg;
+    if (!CLAUDE_OPTIONS.has(name)) {
+      rest.push(arg);
+      continue;
+    }
+    let value: string | undefined = eq > 0 ? arg.slice(eq + 1) : argv[i + 1];
+    if (eq < 0) {
+      // like argparse: a following option is not a value (a negative number or
+      // anything with a space is)
+      const optionLike = value !== undefined && value.length > 1 && value.startsWith("-") && !/^-\d+$|^-\d*\.\d+$/.test(value) && !value.includes(" ");
+      if (value === undefined || optionLike) throw new UsageError(`argument ${name}: expected one argument`);
+      i++;
+    }
+    values[name.slice(2)] = value!;
+  }
+  return { values, rest };
+}
+
+async function cmdClaude(argv: string[]): Promise<number> {
+  const { values, rest } = claudeArgs(argv);
+  const port = Number(values.port ?? "0");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port '${values.port}'`);
+  const strategy = strategyOf(values.strategy);
+  const { runClaude, stripSeparator } = await import("./claude.js");
+  return runClaude(stripSeparator(rest), {
+    providers: providersFromEnv(keyless()),
+    model: values.model ?? (env("FREELM_CLAUDE_MODEL") || null),
+    fastModel: values["fast-model"] ?? (env("FREELM_CLAUDE_FAST_MODEL") || null),
+    port,
+    logFile: values.log ?? null,
+    strategy,
+  });
+}
+
 const COMMANDS: Record<string, (argv: string[]) => Promise<number> | number> = {
+  claude: cmdClaude,
   chat: cmdChat,
   models: cmdModels,
   health: cmdHealth,
@@ -280,7 +335,9 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`unknown command '${cmd}'\n\n${HELP}`);
     return 2;
   }
-  if (rest.includes("--help") || rest.includes("-h")) {
+  // after `--` a `--help` is an argument (for `claude`, Claude Code's own)
+  const options = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
+  if (options.includes("--help") || options.includes("-h")) {
     process.stdout.write(HELP);
     return 0;
   }
@@ -299,7 +356,8 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write(`error: ${e.message}\n`);
       return 1;
     }
-    if (e?.code === "EADDRINUSE" || e?.code === "EACCES") {
+    // an OS error (serve: port in use; claude: a FREELM_CLAUDE_BIN that does not exist)
+    if (e?.code === "EADDRINUSE" || e?.code === "EACCES" || typeof e?.syscall === "string") {
       process.stderr.write(`error: ${e.message}\n`);
       return 1;
     }
