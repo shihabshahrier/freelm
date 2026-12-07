@@ -159,9 +159,12 @@ sends later calls to the fast provider first.
 **Can I use it without an API key?** Yes, for trying it out: `npx freelm chat "hello"` falls back to keyless public
 endpoints (Kilo Gateway, OVHcloud) and says so. One free Gemini or Groq key is far more capable.
 
-**When can freelm cost money?** It is free-only by default: OpenRouter, Kilo and Z.ai paid models are blocked unless
+**When can freelm cost money?** It is free-only by default: OpenRouter, Requesty, Kilo and Z.ai paid models are blocked unless
 you pass `freeOnly: false`. Your own account's plan decides the rest (Gemini with billing enabled, Cohere production
 keys, Cloudflare's Workers Paid plan past the daily free Neurons).
+
+**Is freelm the same as FreeLLMAPI?** No. freelm is this npm and PyPI library, imported into your own code;
+[FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) is a separate project, a server you host.
 
 **freelm vs LiteLLM or OpenRouter?** LiteLLM covers 100+ paid and free providers; freelm is free-only, zero-dependency
 and focused on surviving free-tier limits (per-key quotas, model benching, live free-model discovery). OpenRouter is

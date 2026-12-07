@@ -37,6 +37,11 @@
     "nodejs",
     "cli",
     "kilo",
+    "requesty",
+    "litellm-alternative",
+    "openrouter-alternative",
+    "llm-failover",
+    "llm-fallback",
     "no-api-key"
   ],
   "license": "MIT",
