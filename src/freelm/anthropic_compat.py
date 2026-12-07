@@ -272,11 +272,13 @@ def _message_id() -> str:
 
 def _tool_input(arguments: Any) -> Dict[str, Any]:
     """Tool arguments as an object. A free model sometimes emits broken JSON;
-    an empty object makes the client's own validation tell the model what is missing."""
+    an empty object makes the client's own validation tell the model what is missing.
+    A raw newline or tab inside a string is read as written (``strict=False``):
+    models write multi-line commands and patches that way, and the text is intact."""
     if isinstance(arguments, dict):
         return arguments
     try:
-        v = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else {}
+        v = json.loads(arguments, strict=False) if isinstance(arguments, str) and arguments.strip() else {}
     except ValueError:
         return {}
     return v if isinstance(v, dict) else {}
@@ -296,8 +298,8 @@ def message_from_response(resp: ChatResponse, model: str, *, input_estimate: int
     if msg is not None and isinstance(msg.content, str) and msg.content:
         content.append({"type": "text", "text": msg.content})
     for tc in (msg.tool_calls if msg is not None else None) or []:
-        fn = tc.get("function") or {}
-        if not isinstance(fn.get("name"), str) or not fn["name"]:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
             continue
         content.append({"type": "tool_use", "id": str(tc.get("id") or "toolu_" + secrets.token_hex(12)),
                         "name": fn["name"], "input": _tool_input(fn.get("arguments"))})
@@ -433,25 +435,39 @@ def _too_long(e: BaseException) -> bool:
     return isinstance(e, ProviderError) and (e.status == 413 or any(h in str(e).lower() for h in _TOO_LONG))
 
 
+def exhausted_kind(e: NoProvidersAvailable) -> Optional[str]:
+    """Why every provider failed, when a retry cannot change it: ``"auth"``
+    (every key refused) or ``"too_long"`` (the prompt is too long for every
+    model that was tried). None when a provider is merely cooling down, or the
+    failures are mixed: then waiting is worth it."""
+    errors = [x for _, x in e.attempts]
+    # the wording of provider_status() in _engine.py
+    if not errors or any("cooling down" in s or "no usable model" in s for s in e.status):
+        return None
+    if all(isinstance(x, AuthError) for x in errors):
+        return "auth"
+    if all(_too_long(x) for x in errors):
+        return "too_long"
+    return None
+
+
 def error_for(e: BaseException) -> Tuple[int, Dict[str, Any]]:
     """A freelm error as an Anthropic HTTP error. Every free provider being busy
     is 529 ``overloaded_error``, which Anthropic clients wait on and retry.
 
     Two failures are not worth that wait, because the same request fails the
-    same way: every key refused (401), and a prompt too long for every model
-    that was tried (400 "prompt is too long", which Claude Code answers by
-    compacting). Both apply only when no provider is merely cooling down."""
+    same way (see ``exhausted_kind``): every key refused (401), and a prompt
+    too long for every model that was tried (400 "prompt is too long", which
+    Claude Code answers by compacting)."""
     if isinstance(e, (InvalidRequest, ConfigError)):
         return 400, error_body("invalid_request_error", str(e))
     if isinstance(e, BadRequest):
         return 400, error_body("invalid_request_error", str(e))
     if isinstance(e, NoProvidersAvailable):
-        errors = [x for _, x in e.attempts]
-        # the wording of provider_status() in _engine.py
-        waiting = any("cooling down" in s or "no usable model" in s for s in e.status)
-        if not waiting and errors and all(isinstance(x, AuthError) for x in errors):
+        kind = exhausted_kind(e)
+        if kind == "auth":
             return 401, error_body("authentication_error", str(e))
-        if not waiting and errors and all(_too_long(x) for x in errors):
+        if kind == "too_long":
             return 400, error_body("invalid_request_error", f"prompt is too long for the free models available: {e}")
         return 529, error_body("overloaded_error", str(e))
     if isinstance(e, FreeLLMError):

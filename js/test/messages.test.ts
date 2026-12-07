@@ -255,8 +255,28 @@ describe("response translation", () => {
     expect(out.content[1].input).toEqual({});
     expect(out.content[1].id.startsWith("toolu_")).toBe(true);
     expect(out.content).toHaveLength(2);
+    // a raw newline inside a JSON string is read as written; an entry that is no call at all is skipped
+    const odd = [{ id: "c", type: "function", function: { name: "Bash", arguments: '{"command": "a\nb"}' } }, "junk"];
+    expect(ac.messageFromResponse(resp(null, odd), "m").content).toEqual([{ type: "tool_use", id: "c", name: "Bash", input: { command: "a\nb" } }]);
     // a finish_reason of tool_calls with no usable call is an ordinary end of turn
     expect(ac.messageFromResponse(resp("hm", null, "tool_calls"), "m").stop_reason).toBe("end_turn");
+  });
+
+  // TS only: JSON.parse has no strict=False, so raw control characters inside
+  // strings are escaped first (Python's json.loads does this itself)
+  it("escapeControlInStrings touches only raw control characters inside strings", () => {
+    const raw = '{"a": "x\ny\tz", "b": "esc \\n \\" \\\\"}\n\t';
+    expect(ac.escapeControlInStrings(raw)).toBe('{"a": "x\\u000ay\\u0009z", "b": "esc \\n \\" \\\\"}\n\t');
+    expect(ac.parseJsonLenient(raw)).toEqual({ a: "x\ny\tz", b: 'esc \n " \\' });
+    // escapes already in the string come through unchanged; so does text outside strings
+    const plain = '{"cmd": "echo \\"hi\\"\\nls", "n": [1, 2]}';
+    expect(ac.escapeControlInStrings(plain)).toBe(plain);
+    expect(ac.parseJsonLenient(plain)).toEqual(JSON.parse(plain));
+    expect(() => ac.parseJsonLenient('{"a": 1')).toThrow(SyntaxError);
+    expect(ac.toolInput('{"command": "a\u0001b"}')).toEqual({ command: "a\u0001b" });
+    // a control character outside a string is not JSON whitespace, as in Python
+    expect(ac.escapeControlInStrings('{\u0001"a": 1}')).toBe('{\u0001"a": 1}');
+    expect(() => ac.parseJsonLenient('{\u0001"a": 1}')).toThrow(SyntaxError);
   });
 
   it("stream: text", () => {

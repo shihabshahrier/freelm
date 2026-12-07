@@ -87,7 +87,8 @@ docker run --rm -p 4000:4000 -e GEMINI_API_KEY=... -e FREELM_SERVER_KEY=change-m
 ```
 
 `GET /v1/models` lists the aliases plus every discovered free model; `GET /health` shows key state; `POST /v1/messages`
-is the same router in Anthropic's format ([below](#claude-code-on-free-models)). A model id no
+is the same router in Anthropic's format ([below](#claude-code-on-free-models)) and `POST /v1/responses` in OpenAI's
+Responses format ([below](#codex-cli-on-free-models)). A model id no
 free provider offers (a tool's default `gpt-4o`) is tried, then served by `auto` (`--no-fallback` to disable). Bound
 to localhost by default — if you expose it (`--host 0.0.0.0`, Docker on Linux), set `--api-key` so nobody else spends
 your quota. In code: `freelm.serve()` (Python) / `serve()` (JS).
@@ -125,6 +126,49 @@ set, freelm moves past both. Not available on this endpoint: web search and othe
 thinking, PDF input and prompt caching; token counts are estimates. Free daily quotas are small, so a long session
 will walk through your providers, and when every one is busy Claude Code shows "overloaded" and retries. freelm is
 not affiliated with Anthropic.
+
+## Codex CLI on free models
+
+```bash
+freelm codex                           # Codex, answered by your free keys   (npx freelm codex works too)
+freelm codex exec "explain this repo"  # every other argument goes to `codex`
+```
+
+`freelm codex` starts the router on a private local port with a one-time token and runs the
+[Codex CLI](https://developers.openai.com/codex/cli) with a model provider that points at it. The provider is a few
+`-c` overrides on that one command: nothing is written to `~/.codex/config.toml`, your ChatGPT login is left as it
+was, and the token travels in an environment variable, not in the arguments. Calls go to a free model that can call
+tools, with failover as everywhere else. `--model large` (or any alias or id) pins every call; `--log FILE` records
+which model served each request.
+
+The same endpoint is part of `freelm serve`, for the OpenAI SDKs' `responses.create` and any tool that speaks the
+Responses API. To use it from your own Codex config:
+
+```toml
+# ~/.codex/config.toml, with `freelm serve` running
+model = "auto"
+model_provider = "freelm"
+
+[model_providers.freelm]
+name = "freelm"
+base_url = "http://127.0.0.1:4000/v1"
+wire_api = "responses"
+# env_key = "FREELM_SERVER_KEY"   # only when serve runs with --api-key: the variable that holds it
+```
+
+It answers `POST /v1/responses` (streaming, function tools, Codex's namespaced and free-text tools, images,
+structured output). It keeps no state: send the conversation in `input`, as Codex does; `previous_response_id` is
+refused.
+
+**What to expect.** Checked on 2026-12-08 with Codex CLI 0.174.0, each provider on its own, a task that writes a
+file and reads it back worked on Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and Requesty, and a longer one (write
+a script, run it, change it, run it again) on NVIDIA NIM. Groq's free tier answered the first request and refused
+the second as too large for a free account's tokens per minute, which Codex reports as a full context window; the
+Cloudflare model wrote its tool call out as text. With several keys set, freelm moves past both. Codex prints
+"Model metadata for `auto` not found" once per run: it has no table entry for a free model, and `freelm codex` tells
+it to assume a 100,000-token window. Not available on this endpoint: web search and other hosted tools, reasoning
+summaries and stored responses; token counts are estimates when a provider reports none. freelm is not affiliated
+with OpenAI.
 
 ## Python
 
@@ -266,6 +310,7 @@ freelm chat "explain failover in one line" --model chat:fast --stream
 freelm doctor [--json]          # live-check every key, with fixes
 freelm serve [--port 4000] [--api-key KEY] [--cors]
 freelm claude [--model MODEL] [--log FILE] [claude arguments...]   # Claude Code on free models
+freelm codex [--model MODEL] [--log FILE] [codex arguments...]     # the Codex CLI on free models
 freelm models --provider groq   # live model list
 freelm health                   # this process's key state
 ```
@@ -286,7 +331,7 @@ the **library** for your own code, with the server optional:
 
 | Project | What it is | How freelm differs |
 |---------|------------|--------------------|
-| [OmniRoute](https://github.com/diegosouzapw/OmniRoute), [9Router](https://github.com/decolua/9router), [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi), [free-claude-code](https://github.com/Alishahryar1/free-claude-code) | Self-hosted gateways (dashboards, desktop apps) that pool free providers, mostly for coding agents | `pip`/`npm install` and call it from your code; nothing to host, no admin port or database to secure. `freelm serve` gives a local `/v1` endpoint when you want one, and `freelm claude` runs Claude Code on it with nothing left running afterwards |
+| [OmniRoute](https://github.com/diegosouzapw/OmniRoute), [9Router](https://github.com/decolua/9router), [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi), [free-claude-code](https://github.com/Alishahryar1/free-claude-code) | Self-hosted gateways (dashboards, desktop apps) that pool free providers, mostly for coding agents | `pip`/`npm install` and call it from your code; nothing to host, no admin port or database to secure. `freelm serve` gives a local `/v1` endpoint when you want one, and `freelm claude` / `freelm codex` run Claude Code or the Codex CLI on it with nothing left running afterwards |
 | [freellmpool](https://github.com/0xzr/freellmpool) | Python library + proxy over free providers | freelm also ships a zero-dependency TypeScript package with the same behaviour (Node, Workers, browsers) |
 | [LiteLLM](https://github.com/BerriAI/litellm) | SDK + proxy for 100+ providers, paid and free | Better for paid production traffic. freelm is free-only, one dependency, with per-key quota state, free-model discovery and failover tuned to how free tiers break |
 | [any-llm](https://github.com/mozilla-ai/any-llm), [aisuite](https://github.com/andrewyng/aisuite), [llm](https://github.com/simonw/llm) | Unified interfaces across providers | They unify the API; freelm also pools keys, tracks free quotas and fails over when a free tier gives out |
@@ -331,6 +376,13 @@ Yes: `pip install freelm`, set one or more free keys, and run `freelm claude`. I
 Anthropic's Messages API, points Claude Code at it for that one process, and serves each request from the free tiers
 of Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and the rest, with failover between them. Free models are weaker than
 Claude and their daily quotas are small; see [what to expect](#claude-code-on-free-models).
+
+### Can I use the Codex CLI with free models?
+Yes: `pip install freelm` (or `npx freelm`), set one or more free keys, and run `freelm codex`. It starts a local
+endpoint that speaks OpenAI's Responses API, the only wire format current Codex versions accept, and runs Codex
+against it for that one process with no change to `~/.codex/config.toml`. Each request is served from the free tiers
+of Gemini, NVIDIA NIM, Z.ai, Cohere, OpenRouter and the rest, with failover between them; see
+[what to expect](#codex-cli-on-free-models).
 
 ### How do I use free LLMs in Python or JavaScript?
 `pip install freelm` or `npm install freelm`, set one free key (e.g. `GEMINI_API_KEY`), then

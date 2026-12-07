@@ -81,6 +81,23 @@ calls to a fast one; `--model large` pins every call and `--log FILE` records wh
 are not available there: the [main README](https://github.com/shihabshahrier/freelm#claude-code-on-free-models) lists
 what was tested and what to expect. freelm is not affiliated with Anthropic.
 
+## Codex CLI on free models
+
+```bash
+npx freelm codex                           # Codex, answered by your free keys
+npx freelm codex exec "explain this repo"  # every other argument goes to `codex`
+```
+
+Starts the router on a private local port with a one-time token and runs the
+[Codex CLI](https://developers.openai.com/codex/cli) with a model provider that points at it, for that one command:
+nothing is written to `~/.codex/config.toml` and your ChatGPT login is left as it was. `--model large` pins every
+call and `--log FILE` records which model served each request.
+
+`npx freelm serve` answers the same OpenAI Responses API (`POST /v1/responses`, streaming and tools included) for the
+OpenAI SDKs' `responses.create`. It keeps no state, so send the conversation in `input`. Web search and other hosted
+tools are not available there: the [main README](https://github.com/shihabshahrier/freelm#codex-cli-on-free-models)
+lists what was tested and what to expect. freelm is not affiliated with OpenAI.
+
 ## Usage
 
 ```ts
@@ -167,6 +184,7 @@ npx freelm chat "explain failover in one line" --model chat:fast --stream
 npx freelm doctor [--json]
 npx freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-fallback]
 npx freelm claude [--model MODEL] [--log FILE] [claude arguments...]
+npx freelm codex [--model MODEL] [--log FILE] [codex arguments...]
 npx freelm models --provider groq
 npx freelm health
 ```

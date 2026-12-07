@@ -9,7 +9,9 @@ n8n, LangChain's ``ChatOpenAI``, the OpenAI SDKs, ...)::
 Endpoints: ``POST /v1/chat/completions`` (JSON or SSE with ``stream: true``),
 ``POST /v1/messages`` and ``/v1/messages/count_tokens`` (the Anthropic Messages
 API, for Claude Code and the Anthropic SDKs; see ``anthropic_compat``),
-``GET /v1/models`` (virtual aliases + discovered models), ``GET /health``.
+``POST /v1/responses`` (the OpenAI Responses API, for the Codex CLI; see
+``responses_compat``), ``GET /v1/models`` (virtual aliases + discovered
+models), ``GET /health``.
 
 stdlib only: ``ThreadingHTTPServer`` parses HTTP; every request is handed to
 one ``AsyncFreeLLM`` living on a private event-loop thread, so key state stays
@@ -33,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import anthropic_compat as _ac
+from . import responses_compat as _rc
 from ._version import __version__
 from .client import AsyncFreeLLM
 from .errors import BadRequest, ConfigError, FreeLLMError, NoProvidersAvailable, ProviderError
@@ -46,6 +49,7 @@ DRAIN_LIMIT = 4 * MAX_BODY
 _CHAT_PATHS = ("/v1/chat/completions", "/chat/completions")
 _MESSAGES_PATHS = ("/v1/messages", "/messages")
 _COUNT_PATHS = ("/v1/messages/count_tokens", "/messages/count_tokens")
+_RESPONSES_PATHS = ("/v1/responses", "/responses")
 # HTTP status -> Anthropic error type, for the errors raised before routing
 _ANTHROPIC_TYPES = {401: "authentication_error", 403: "permission_error", 404: "not_found_error",
                     413: "request_too_large"}
@@ -181,10 +185,11 @@ class FreeLLMServer(ThreadingHTTPServer):
         return [requested, self.fallback_model]
 
     def messages_model(self, requested: Any, *, tools: bool) -> Any:
-        """The model for a ``/v1/messages`` call. Claude Code and the Anthropic
-        SDKs ask for Claude ids no free provider has, so anything that is not an
-        alias or a listed model is served by a tool-capable model when the
-        request carries tools, else by ``fallback_model``."""
+        """The model for a ``/v1/messages`` or ``/v1/responses`` call. Claude
+        Code, Codex and the vendor SDKs ask for ids no free provider has, so
+        anything that is not an alias or a listed model is served by a
+        tool-capable model when the request carries tools, else by
+        ``fallback_model``."""
         name = requested.strip() if isinstance(requested, str) else ""
         if name and not is_virtual(name) and any(p.knows_model(name) for p in self.llm.providers):
             return name
@@ -334,7 +339,8 @@ class _Handler(BaseHTTPRequestHandler):
         elif path in ("/", "/v1"):
             self._send_json(200, {"name": "freelm", "version": __version__,
                                   "endpoints": ["/v1/chat/completions", "/v1/messages",
-                                                "/v1/messages/count_tokens", "/v1/models", "/health"]})
+                                                "/v1/messages/count_tokens", "/v1/responses", "/v1/models",
+                                                "/health"]})
         else:
             self._fail(404, f"no route for GET {path}", "not_found")
 
@@ -349,7 +355,7 @@ class _Handler(BaseHTTPRequestHandler):
         path = self._path()
         if not self._guard(body_pending=True):
             return
-        if path not in _CHAT_PATHS + _MESSAGES_PATHS + _COUNT_PATHS:
+        if path not in _CHAT_PATHS + _MESSAGES_PATHS + _COUNT_PATHS + _RESPONSES_PATHS:
             self._no_route()
             return
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
@@ -361,7 +367,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             body = json.loads(self._read_body())
-            if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            if path in _RESPONSES_PATHS:
+                if not isinstance(body, dict) or not isinstance(body.get("input"), (str, list)):
+                    raise ValueError("body must be an object with an 'input' string or list")
+            elif not isinstance(body, dict) or not isinstance(body.get("messages"), list):
                 raise ValueError("body must be an object with a 'messages' list")
         except _BodyError as e:
             self._fail(e.status, str(e), close=not e.drained)
@@ -373,6 +382,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"input_tokens": _ac.estimate_tokens(body)})
         elif path in _MESSAGES_PATHS:
             self._messages(body)
+        elif path in _RESPONSES_PATHS:
+            self._responses(body)
         else:
             self._chat(body)
 
@@ -529,6 +540,67 @@ class _Handler(BaseHTTPRequestHandler):
             if not fut.done():
                 fut.cancel()  # stop pulling tokens upstream
 
+    def _responses(self, body: Dict[str, Any]) -> None:
+        """``POST /v1/responses``: the OpenAI Responses API over the same router."""
+        t0 = time.monotonic()
+        asked = body.get("model") if isinstance(body.get("model"), str) and body.get("model") else "freelm"
+        try:
+            messages, kw, table = _rc.to_chat_request(body, max_output=self.server.max_output_tokens)
+        except _rc.InvalidRequest as e:
+            self._send_json(400, _rc.error_body(str(e), "invalid_request_error"))
+            self._log(400, None, t0, e)
+            return
+        model = self.server.messages_model(body.get("model"), tools=bool(kw.get("tools")))
+        estimate = _rc.estimate_tokens(body)
+        llm = self.server.llm
+        if not body.get("stream"):
+            try:
+                resp = self.server.bridge.run(llm.chat(messages, model=model, **kw))
+            except Exception as e:  # noqa: BLE001 - mapped to an HTTP error
+                status, err = _rc.error_for(e)
+                self._send_json(status, err)
+                self._log(status, None, t0, e)
+                return
+            self._send_json(200, _rc.response_from_chat(resp, body, asked, table, input_estimate=estimate),
+                            {"X-FreeLLM-Provider": resp.provider or "", "X-FreeLLM-Model": resp.model or ""})
+            self._log(200, f"{resp.provider}/{resp.model}", t0)
+            return
+
+        q, fut = self.server.bridge.stream(lambda: llm.astream_chunks(messages, model=model, **kw))
+        first = q.get()
+        if isinstance(first, BaseException):  # nothing was sent yet: a plain HTTP error the client can retry
+            status, err = _rc.error_for(first)
+            self._send_json(status, err)
+            self._log(status, None, t0, first)
+            return
+        events = _rc.ResponseStream(body, asked, table, input_estimate=estimate)
+        served = None
+        try:
+            write, end = self._open_sse()  # inside the try: a client already gone must still cancel upstream
+
+            def emit(batch: List[Dict[str, Any]]) -> None:
+                for event in batch:
+                    write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+            emit(events.start())
+            item = first
+            while item is not _DONE:
+                if isinstance(item, BaseException):
+                    emit(events.fail(item))
+                    break
+                served = served or item.get("model")
+                emit(events.feed(item))
+                item = q.get()
+            else:
+                emit(events.finish())
+            end()
+            self._log(200, f"stream/{served}", t0)
+        except OSError:
+            self.close_connection = True  # the client went away
+        finally:
+            if not fut.done():
+                fut.cancel()  # stop pulling tokens upstream
+
     def _log(self, status: int, served: Optional[str], t0: float, err: Optional[BaseException] = None) -> None:
         if self.server.log:
             ms = (time.monotonic() - t0) * 1000.0
@@ -586,6 +658,7 @@ def serve(
           file=sys.stderr)
     print(f"Anthropic: ANTHROPIC_BASE_URL={url[:-3]}  (POST /v1/messages; or just run `freelm claude`)",
           file=sys.stderr)
+    print(f"Responses: POST {url}/responses  (the Codex CLI; or just run `freelm codex`)", file=sys.stderr)
     if host not in _LOOPBACK and not api_key:
         print("warning: listening beyond localhost without --api-key — anyone who can reach this port can spend "
               "your free quota", file=sys.stderr)
