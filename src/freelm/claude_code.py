@@ -12,17 +12,12 @@ the redirect is a handful of environment variables on the child process.
 """
 from __future__ import annotations
 
-import json
 import os
-import secrets
-import shutil
-import signal
-import subprocess
 import sys
-import threading
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from ._version import __version__
+from ._launch import find_executable, launch_prefix, run_child
+from ._launch import strip_separator as _strip_separator  # noqa: F401 - the CLI imports it from here
 from .anthropic_compat import DEFAULT_MAX_OUTPUT
 
 INSTALL_HINT = (
@@ -83,80 +78,12 @@ def claude_env(environ: Mapping[str, str], base_url: str, token: str, *, model: 
     return env
 
 
-def _find_claude(executable: Optional[str]) -> Optional[str]:
-    exe = executable or os.getenv("FREELM_CLAUDE_BIN")
-    if exe:
-        return exe
-    if os.name == "nt":  # a real executable before npm's claude.cmd, see _command
-        for name in ("claude.exe", "claude.com"):
-            hit = shutil.which(name)
-            if hit:
-                return hit
-    return shutil.which("claude")
-
-
-def _npm_target(shim: str) -> Optional[List[str]]:
-    """What npm's ``claude.cmd`` would start, read from the package beside it."""
-    here = os.path.dirname(os.path.abspath(shim))
-    pkg = os.path.join(here, "node_modules", "@anthropic-ai", "claude-code")
-    try:
-        with open(os.path.join(pkg, "package.json"), encoding="utf-8") as f:
-            manifest = json.load(f)
-    except (OSError, ValueError):
-        return None
-    entry = manifest.get("bin") if isinstance(manifest, dict) else None
-    if isinstance(entry, dict):
-        entry = entry.get("claude") or next(iter(entry.values()), None)
-    if not isinstance(entry, str):
-        return None
-    target = os.path.normpath(os.path.join(pkg, entry))
-    if not os.path.isfile(target):
-        return None
-    if target.lower().endswith(".exe"):
-        return [target]
-    if target.lower().endswith((".js", ".mjs", ".cjs")):
-        beside = os.path.join(here, "node.exe")
-        node = beside if os.path.isfile(beside) else shutil.which("node")
-        return [node, target] if node else None
-    return None
-
-
 def _command(exe: str, args: Sequence[str], *, windows: Optional[bool] = None) -> Optional[List[str]]:
-    """The argv to start, or None when there is no safe way to pass ``args``.
-
-    On Windows a ``.cmd`` or ``.bat`` only runs through cmd.exe, which parses
-    the whole command line again: a quote, ``&``, ``|`` or ``%NAME%`` inside an
-    argument (a prompt, say) is run or expanded, and no quoting rule covers
-    all of it. So the script npm's shim points at is started directly."""
-    windows = os.name == "nt" if windows is None else windows
-    if not windows or not exe.lower().endswith((".cmd", ".bat")):
-        return [exe, *args]
-    target = _npm_target(exe)
-    if target:
-        return [*target, *args]
-    return [exe] if not args else None
-
-
-def _forward_signals(proc: "subprocess.Popen[Any]") -> Dict[int, Any]:
-    """SIGTERM or SIGHUP for this process ends Claude Code too, or it would run
-    on against an endpoint that is gone. Not SIGINT: Ctrl+C reaches the child
-    from the terminal already. Returns the handlers to put back."""
-    def relay(signum: int, _frame: Any) -> None:
-        try:
-            proc.send_signal(signum)
-        except OSError:
-            pass  # already gone
-
-    previous: Dict[int, Any] = {}
-    for name in ("SIGTERM", "SIGHUP"):
-        sig = getattr(signal, name, None)
-        if sig is None:
-            continue
-        try:
-            previous[sig] = signal.signal(sig, relay)
-        except ValueError:
-            pass  # not the main thread: nothing to install
-    return previous
+    """The argv to start, or None when there is no safe way to pass ``args``
+    (a Windows ``.cmd`` shim with nothing known behind it, see ``_launch``)."""
+    prefix = launch_prefix(exe, package="@anthropic-ai/claude-code", bin_name="claude", with_args=bool(args),
+                           windows=windows)
+    return None if prefix is None else [*prefix, *args]
 
 
 def run_claude(
@@ -171,11 +98,9 @@ def run_claude(
     **client_kw: Any,
 ) -> int:
     """Run Claude Code against a private freelm endpoint; returns its exit code."""
-    from .client import AsyncFreeLLM
     from .config import providers_from_env
-    from .server import make_server
 
-    exe = _find_claude(executable)
+    exe = find_executable("claude", executable, "FREELM_CLAUDE_BIN")
     if not exe:
         print(INSTALL_HINT, file=sys.stderr)
         return 127
@@ -184,40 +109,8 @@ def run_claude(
         print(NO_SAFE_START.format(exe=exe), file=sys.stderr)
         return 2
     provs = list(providers) if providers is not None else providers_from_env()
-    token = secrets.token_urlsafe(24)
-    logf = open(log_file, "a", buffering=1, encoding="utf-8") if log_file else None
-    srv = None
-    handlers: Dict[int, Any] = {}
-    try:
-        # the terminal belongs to Claude Code: request lines go to the log file or nowhere
-        srv = make_server(AsyncFreeLLM(provs, **client_kw), host="127.0.0.1", port=port, api_key=token,
-                          log=(lambda line: print(line, file=logf)) if logf else None)
-        threading.Thread(target=srv.serve_forever, name="freelm-claude", daemon=True).start()
-        base = f"http://127.0.0.1:{srv.server_address[1]}"
-        names = ", ".join(p.name for p in provs)
-        print(f"freelm {__version__}: Claude Code on free models ({names}) via {base}", file=sys.stderr, flush=True)
-        proc = subprocess.Popen(command, env=claude_env(os.environ, base, token, model=model, fast_model=fast_model))
-        handlers = _forward_signals(proc)
-        while True:
-            try:
-                code = proc.wait()
-            except KeyboardInterrupt:
-                continue  # Ctrl+C is Claude Code's to handle; it received the same signal
-            return 128 - code if code < 0 else code  # killed by signal N: the shell's 128 + N
-    finally:
-        for sig, old in handlers.items():
-            signal.signal(sig, old)
-        if srv is not None:
-            srv.shutdown()
-            srv.server_close()
-        if logf:
-            logf.close()
 
+    def start(base: str, token: str) -> Any:
+        return command, claude_env(os.environ, base, token, model=model, fast_model=fast_model)
 
-def _strip_separator(args: List[str]) -> List[str]:
-    """Drop the first ``--``: it ends freelm's own options, wherever it stands.
-    A later one is Claude Code's."""
-    if "--" not in args:
-        return args
-    i = args.index("--")
-    return args[:i] + args[i + 1:]
+    return run_child(start, provs, what="Claude Code", port=port, log_file=log_file, **client_kw)

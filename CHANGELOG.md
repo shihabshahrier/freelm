@@ -3,6 +3,46 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.0] - 2026-12-08
+
+### Added
+- **`freelm codex`: the Codex CLI on free models.** Starts the router on a
+  private local port with a one-time token and runs the `codex` command with
+  a model provider that points at it; every other argument is passed through
+  (`freelm codex exec "..."`). The provider is a few `-c` overrides on that
+  one command: `~/.codex/config.toml` and the ChatGPT login are not touched,
+  and the token reaches Codex in an environment variable, not in its
+  arguments. `--model` pins every call, `--log FILE` records which model
+  served each request. Python and Node (`npx freelm codex`).
+- **`freelm serve` speaks the OpenAI Responses API**: `POST /v1/responses`
+  (streaming, function tools, images, structured output), next to the chat
+  and Anthropic routes, for Codex and the OpenAI SDKs' `responses.create`.
+  Codex's tool namespaces are flattened for the model and restored in the
+  answer, and its free-text (`custom`) tools are offered as a function with
+  one string field. Tool calls are checked and sent whole. When every
+  provider is busy the answer is 503 `server_is_overloaded`, which Codex
+  retries; a prompt too long for every model is 400
+  `context_length_exceeded` and every key refused is 401, so neither is
+  retried. The endpoint keeps no state: `previous_response_id` is refused,
+  and hosted tools (web search, file search) and reasoning items are dropped.
+
+### Fixed
+- **Multi-line tool arguments were thrown away on `/v1/messages`.** A model
+  that wrote a real newline or tab inside a JSON string (a multi-line shell
+  command, a patch) had its arguments rejected and replaced by `{}`. They are
+  now read as written, on both endpoints.
+- **A malformed provider reply could drop the connection (Python).** A
+  `tool_calls` value that was not a list, or a fault while translating the
+  reply, ended the request with no HTTP answer. It is now a 500 in the
+  route's error shape, or an error event at the end of a stream.
+- **`NaN` or `Infinity` in tool arguments produced invalid JSON (Python)**,
+  which no client can parse. Such arguments, and ones nested more than 100
+  levels deep, become `{}`.
+- **Windows launch rule**: a file name ending in `.cmd.` or `.cmd ` is still
+  a batch file, and a `node` that resolves to a `.cmd`/`.bat` shim is refused,
+  so arguments never reach a `cmd.exe` command line (`freelm claude` and
+  `freelm codex`).
+
 ## [0.6.0] - 2026-12-08
 
 ### Added

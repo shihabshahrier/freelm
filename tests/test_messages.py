@@ -184,6 +184,10 @@ def test_message_from_response_tool_calls():
     assert out["content"][1]["name"] == "Read" and out["content"][1]["input"] == {}
     assert out["content"][1]["id"].startswith("toolu_")
     assert len(out["content"]) == 2
+    # a raw newline inside a JSON string is read as written; an entry that is no call at all is skipped
+    odd = [{"id": "c", "type": "function", "function": {"name": "Bash", "arguments": '{"command": "a\nb"}'}}, "junk"]
+    assert ac.message_from_response(_resp(None, odd), "m")["content"] == [
+        {"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": "a\nb"}}]
     # a finish_reason of tool_calls with no usable call is an ordinary end of turn
     assert ac.message_from_response(_resp("hm", finish="tool_calls"), "m")["stop_reason"] == "end_turn"
 

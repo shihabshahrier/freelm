@@ -5,6 +5,8 @@
     freelm health
     freelm doctor [--json]                    # live-check every key, with fixes
     freelm serve [--port 4000] [--api-key K]  # local OpenAI-compatible endpoint
+    freelm claude [...]                       # Claude Code on free models
+    freelm codex [...]                        # the Codex CLI on free models
     freelm --version
 
 Keys come from the environment (same vars as the library; see .env.example).
@@ -79,6 +81,14 @@ def _build_parser() -> argparse.ArgumentParser:
     k.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
     k.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     k.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
+
+    x = sub.add_parser("codex", allow_abbrev=False,
+                       help="run the Codex CLI on free models (every other argument is passed to `codex`)")
+    x.add_argument("--model", default=os.getenv("FREELM_CODEX_MODEL") or None,
+                   help="pin Codex to one alias or model id (default: freelm picks per request)")
+    x.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
+    x.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
+    x.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
     return p
 
 
@@ -295,8 +305,24 @@ def _cmd_claude(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_codex(args: argparse.Namespace) -> int:
+    from ._launch import strip_separator
+    from .codex_cli import run_codex
+    from .config import providers_from_env
+
+    return run_codex(
+        strip_separator(args.passthrough),
+        providers_from_env(_keyless()),
+        model=args.model,
+        port=args.port,
+        log_file=args.log,
+        strategy=args.strategy,
+    )
+
+
 _COMMANDS = {
     "claude": _cmd_claude,
+    "codex": _cmd_codex,
     "chat": _cmd_chat,
     "models": _cmd_models,
     "health": _cmd_health,
@@ -308,8 +334,8 @@ _COMMANDS = {
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args, rest = parser.parse_known_args(argv)
-    if args.command == "claude":
-        args.passthrough = rest  # everything freelm does not know is Claude Code's
+    if args.command in ("claude", "codex"):
+        args.passthrough = rest  # everything freelm does not know is the tool's own
     elif rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
     if not args.command:

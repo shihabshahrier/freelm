@@ -244,7 +244,8 @@ export function estimateTokens(body: Record<string, any>): number {
 
 // -- response: OpenAI chat -> Anthropic --------------------------------------------
 
-function randomHex(bytes: number): string {
+/** `bytes` random bytes as hex (responses.ts uses it for its ids too). */
+export function randomHex(bytes: number): string {
   const b = new Uint8Array(bytes);
   if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b);
   else for (let i = 0; i < bytes; i++) b[i] = Math.floor(Math.random() * 256);
@@ -254,13 +255,60 @@ function randomHex(bytes: number): string {
 const messageId = () => "msg_" + randomHex(12);
 const toolUseId = () => "toolu_" + randomHex(12);
 
+/** `text` with every raw control character (below 0x20) that stands inside a
+ * JSON string literal written as a `\u00XX` escape. Text outside strings, and
+ * escapes already there, are left as they are. */
+export function escapeControlInStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const code = text.charCodeAt(i);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      else if (code < 0x20) {
+        out += "\\u" + code.toString(16).padStart(4, "0");
+        continue;
+      }
+    } else if (c === '"') inString = true;
+    out += c;
+  }
+  return out;
+}
+
+/** JSON.parse that reads a raw control character inside a string as written,
+ * like Python's `json.loads(strict=False)`. Throws on anything else invalid. */
+export function parseJsonLenient(text: string): unknown {
+  const value = JSON.parse(/[\u0000-\u001f]/.test(text) ? escapeControlInStrings(text) : text);
+  if (!shallow(value)) throw new SyntaxError("nested too deeply");
+  return value;
+}
+
+const MAX_DEPTH = 100; // tool arguments are a few levels deep; far beyond that is noise or an attack
+
+function shallow(value: unknown): boolean {
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length) {
+    const [v, depth] = stack.pop()!;
+    if (v === null || typeof v !== "object") continue;
+    if (depth > MAX_DEPTH) return false;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return true;
+}
+
 /** Tool arguments as an object. A free model sometimes emits broken JSON; an
- * empty object makes the client's own validation tell the model what is missing. */
-function toolInput(args: unknown): Record<string, any> {
+ * empty object makes the client's own validation tell the model what is missing.
+ * A raw newline or tab inside a string is read as written: models write
+ * multi-line commands and patches that way, and the text is intact. */
+export function toolInput(args: unknown): Record<string, any> {
   if (isObject(args)) return args;
   if (typeof args !== "string" || !args.trim()) return {};
   try {
-    const v = JSON.parse(args);
+    const v = parseJsonLenient(args);
     return isObject(v) ? v : {};
   } catch {
     return {};
@@ -444,24 +492,33 @@ const TOO_LONG = [
 const tooLong = (e: unknown) =>
   e instanceof ProviderError && (e.status === 413 || TOO_LONG.some((h) => e.message.toLowerCase().includes(h)));
 
+/** Why every provider failed, when a retry cannot change it: "auth" (every key
+ * refused) or "too_long" (the prompt is too long for every model that was
+ * tried). null when a provider is merely cooling down, or the failures are
+ * mixed: then waiting is worth it. */
+export function exhaustedKind(e: NoProvidersAvailable): "auth" | "too_long" | null {
+  const errors = e.attempts.map(([, x]) => x);
+  // the wording of providerStatus() in engine.ts
+  if (!errors.length || e.status.some((s) => s.includes("cooling down") || s.includes("no usable model"))) return null;
+  if (errors.every((x) => x instanceof AuthError)) return "auth";
+  if (errors.every(tooLong)) return "too_long";
+  return null;
+}
+
 /** A freelm error as an Anthropic HTTP error. Every free provider being busy is
  * 529 `overloaded_error`, which Anthropic clients wait on and retry.
  *
  * Two failures are not worth that wait, because the same request fails the same
- * way: every key refused (401), and a prompt too long for every model that was
- * tried (400 "prompt is too long", which Claude Code answers by compacting).
- * Both apply only when no provider is merely cooling down. */
+ * way (see `exhaustedKind`): every key refused (401), and a prompt too long for
+ * every model that was tried (400 "prompt is too long", which Claude Code
+ * answers by compacting). */
 export function errorFor(e: unknown): [number, Record<string, any>] {
   if (e instanceof InvalidRequest || e instanceof ConfigError) return [400, errorBody("invalid_request_error", e.message)];
   if (e instanceof BadRequest) return [400, errorBody("invalid_request_error", e.message)];
   if (e instanceof NoProvidersAvailable) {
-    const errors = e.attempts.map(([, x]) => x);
-    // the wording of providerStatus() in engine.ts
-    const waiting = e.status.some((s) => s.includes("cooling down") || s.includes("no usable model"));
-    if (!waiting && errors.length && errors.every((x) => x instanceof AuthError)) {
-      return [401, errorBody("authentication_error", e.message)];
-    }
-    if (!waiting && errors.length && errors.every(tooLong)) {
+    const kind = exhaustedKind(e);
+    if (kind === "auth") return [401, errorBody("authentication_error", e.message)];
+    if (kind === "too_long") {
       return [400, errorBody("invalid_request_error", `prompt is too long for the free models available: ${e.message}`)];
     }
     return [529, errorBody("overloaded_error", e.message)];

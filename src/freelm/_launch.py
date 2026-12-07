@@ -1,0 +1,150 @@
+"""What ``freelm claude`` and ``freelm codex`` share: find the tool, start it
+safely, run it against a private endpoint, and pass on signals and its exit code."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from ._version import __version__
+
+
+def find_executable(name: str, explicit: Optional[str], env_var: str) -> Optional[str]:
+    exe = explicit or os.getenv(env_var)
+    if exe:
+        return exe
+    if os.name == "nt":  # a real executable before npm's .cmd shim, see launch_prefix
+        for ext in (".exe", ".com"):
+            hit = shutil.which(name + ext)
+            if hit:
+                return hit
+    return shutil.which(name)
+
+
+def npm_target(shim: str, package: str, bin_name: str) -> Optional[List[str]]:
+    """What npm's ``.cmd`` shim would start, read from the package beside it."""
+    here = os.path.dirname(os.path.abspath(shim))
+    pkg = os.path.join(here, "node_modules", *package.split("/"))
+    try:
+        with open(os.path.join(pkg, "package.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    entry = manifest.get("bin") if isinstance(manifest, dict) else None
+    if isinstance(entry, dict):
+        entry = entry.get(bin_name) or next(iter(entry.values()), None)
+    if not isinstance(entry, str):
+        return None
+    target = os.path.normpath(os.path.join(pkg, entry))
+    if not os.path.isfile(target):
+        return None
+    if target.lower().endswith(".exe"):
+        return [target]
+    if target.lower().endswith((".js", ".mjs", ".cjs")):
+        beside = os.path.join(here, "node.exe")
+        node = beside if os.path.isfile(beside) else shutil.which("node")
+        if not node or node.lower().endswith((".cmd", ".bat")):
+            return None  # a version manager's node.cmd would bring cmd.exe back in
+        return [node, target]
+    return None
+
+
+def launch_prefix(exe: str, *, package: str, bin_name: str, with_args: bool,
+                  windows: Optional[bool] = None) -> Optional[List[str]]:
+    """The start of the argv, or None when there is no safe way to pass arguments.
+
+    On Windows a ``.cmd`` or ``.bat`` only runs through cmd.exe, which parses
+    the whole command line again: a quote, ``&``, ``|`` or ``%NAME%`` inside an
+    argument (a prompt, say) is run or expanded, and no quoting rule covers
+    all of it. So the script npm's shim points at is started directly."""
+    windows = os.name == "nt" if windows is None else windows
+    # Windows ignores dots and spaces at the end of a file name: "codex.cmd." is codex.cmd
+    if not windows or not exe.rstrip(". ").lower().endswith((".cmd", ".bat")):
+        return [exe]
+    target = npm_target(exe, package, bin_name)
+    if target:
+        return target
+    return None if with_args else [exe]
+
+
+def forward_signals(proc: "subprocess.Popen[Any]") -> Dict[int, Any]:
+    """SIGTERM or SIGHUP for this process ends the child too, or it would run
+    on against an endpoint that is gone. Not SIGINT: Ctrl+C reaches the child
+    from the terminal already. Returns the handlers to put back."""
+    def relay(signum: int, _frame: Any) -> None:
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass  # already gone
+
+    previous: Dict[int, Any] = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            previous[sig] = signal.signal(sig, relay)
+        except ValueError:
+            pass  # not the main thread: nothing to install
+    return previous
+
+
+def run_child(
+    start: Callable[[str, str], Tuple[List[str], Dict[str, str]]],
+    providers: Sequence[Any],
+    *,
+    what: str,
+    port: int = 0,
+    log_file: Optional[str] = None,
+    **client_kw: Any,
+) -> int:
+    """Serve ``providers`` on a private local endpoint, run the command
+    ``start(base_url, token)`` returns as ``(argv, environment)``, and return
+    its exit code. The endpoint takes a one-time token and lives as long as the child."""
+    from .client import AsyncFreeLLM
+    from .server import make_server
+
+    token = secrets.token_urlsafe(24)
+    logf = open(log_file, "a", buffering=1, encoding="utf-8") if log_file else None
+    srv = None
+    handlers: Dict[int, Any] = {}
+    try:
+        # the terminal belongs to the child: request lines go to the log file or nowhere
+        srv = make_server(AsyncFreeLLM(list(providers), **client_kw), host="127.0.0.1", port=port, api_key=token,
+                          log=(lambda line: print(line, file=logf)) if logf else None)
+        threading.Thread(target=srv.serve_forever, name="freelm-launch", daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        names = ", ".join(p.name for p in providers)
+        print(f"freelm {__version__}: {what} on free models ({names}) via {base}", file=sys.stderr, flush=True)
+        command, env = start(base, token)
+        proc = subprocess.Popen(command, env=env)
+        handlers = forward_signals(proc)
+        while True:
+            try:
+                code = proc.wait()
+            except KeyboardInterrupt:
+                continue  # Ctrl+C is the child's to handle; it received the same signal
+            return 128 - code if code < 0 else code  # killed by signal N: the shell's 128 + N
+    finally:
+        for sig, old in handlers.items():
+            signal.signal(sig, old)
+        if srv is not None:
+            srv.shutdown()
+            srv.server_close()
+        if logf:
+            logf.close()
+
+
+def strip_separator(args: List[str]) -> List[str]:
+    """Drop the first ``--``: it ends freelm's own options, wherever it stands.
+    A later one is the child's."""
+    if "--" not in args:
+        return args
+    i = args.index("--")
+    return args[:i] + args[i + 1:]

@@ -8,7 +8,9 @@
  * Endpoints: POST /v1/chat/completions (JSON, or SSE with stream: true),
  * POST /v1/messages and /v1/messages/count_tokens (the Anthropic Messages API,
  * for Claude Code and the Anthropic SDKs; see anthropic.ts),
- * GET /v1/models (virtual aliases + discovered models), GET /health.
+ * POST /v1/responses (the OpenAI Responses API, for the Codex CLI; see
+ * responses.ts), GET /v1/models (virtual aliases + discovered models),
+ * GET /health.
  * Zero dependencies: node:http is loaded at runtime (process.getBuiltinModule),
  * so importing this module never breaks edge/browser bundles. */
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -28,6 +30,7 @@ import { providersFromEnv } from "./config.js";
 import { BadRequest, ConfigError, FreeLLMError, NoProvidersAvailable, ProviderError } from "./errors.js";
 import { Provider } from "./providers/base.js";
 import { isVirtual, virtualAliases } from "./registry.js";
+import * as responses from "./responses.js";
 import { builtin } from "./runtime.js";
 import { chunkStamper, completionBody } from "./types.js";
 import { VERSION } from "./version.js";
@@ -39,6 +42,7 @@ const DRAIN_LIMIT = 4 * MAX_BODY;
 const CHAT_PATHS = new Set(["/v1/chat/completions", "/chat/completions"]);
 const MESSAGES_PATHS = new Set(["/v1/messages", "/messages"]);
 const COUNT_PATHS = new Set(["/v1/messages/count_tokens", "/messages/count_tokens"]);
+const RESPONSES_PATHS = new Set(["/v1/responses", "/responses"]);
 // HTTP status -> Anthropic error type, for the errors raised before routing
 const ANTHROPIC_TYPES: Record<number, string> = {
   401: "authentication_error",
@@ -111,10 +115,10 @@ function reason(e: unknown): string {
   return `${(e as any)?.name ?? "Error"}: ${message.slice(0, 600)}`;
 }
 
-/** The model for a /v1/messages call. Claude Code and the Anthropic SDKs ask
- * for Claude ids no free provider has, so anything that is not an alias or a
- * listed model is served by a tool-capable model when the request carries
- * tools, else by `fallbackModel`. */
+/** The model for a /v1/messages or /v1/responses call. Claude Code, Codex and
+ * the vendor SDKs ask for ids no free provider has, so anything that is not an
+ * alias or a listed model is served by a tool-capable model when the request
+ * carries tools, else by `fallbackModel`. */
 export function messagesModel(llm: FreeLLM, requested: unknown, tools: boolean, fallbackModel: string | null = "auto"): string {
   const name = typeof requested === "string" ? requested.trim() : "";
   const virtual = !!name && isVirtual(name);
@@ -376,6 +380,83 @@ export function createServer(llm: FreeLLM, opts: ServeOptions = {}): Server {
     }
   };
 
+  /** POST /v1/responses: the OpenAI Responses API over the same router. */
+  const responsesRoute = async (req: IncomingMessage, res: ServerResponse, body: Record<string, any>) => {
+    const t0 = performance.now();
+    const done = (status: number, what: string) =>
+      log?.(`${req.method} ${req.url?.split("?")[0]} ${status} ${what} ${Math.round(performance.now() - t0)}ms`);
+    const asked = typeof body.model === "string" && body.model ? body.model : "freelm";
+    let messages: Record<string, any>[];
+    let params: Record<string, any>;
+    let table: responses.ToolTable;
+    try {
+      [messages, params, table] = responses.toChatRequest(body, { maxOutput });
+    } catch (e) {
+      if (!(e instanceof InvalidRequest)) throw e;
+      sendJson(res, 400, responses.errorBody(e.message, "invalid_request_error"));
+      done(400, reason(e));
+      return;
+    }
+    const model = messagesModel(llm, body.model, Boolean(params.tools), fallback);
+    const estimate = responses.estimateTokens(body);
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) ac.abort(); // the client went away: stop pulling tokens upstream
+    });
+
+    if (!body.stream) {
+      try {
+        const r = await llm.chat(messages, { ...params, model, signal: ac.signal });
+        sendJson(res, 200, responses.responseFromChat(r, body, asked, table, { inputEstimate: estimate }), {
+          "X-FreeLLM-Provider": r.provider ?? "",
+          "X-FreeLLM-Model": r.model ?? "",
+        });
+        done(200, `${r.provider}/${r.model}`);
+      } catch (e) {
+        if (ac.signal.aborted) return;
+        const [status, err] = responses.errorFor(e);
+        sendJson(res, status, err);
+        done(status, reason(e));
+      }
+      return;
+    }
+
+    const it = llm.streamChunks(messages, { ...params, model, signal: ac.signal })[Symbol.asyncIterator]();
+    let first: IteratorResult<Record<string, any>>;
+    try {
+      first = await it.next();
+    } catch (e) {
+      // nothing was sent yet: a plain HTTP error the client can retry
+      if (ac.signal.aborted) return;
+      const [status, err] = responses.errorFor(e);
+      sendJson(res, status, err);
+      done(status, reason(e));
+      return;
+    }
+    const events = new responses.ResponseStream(body, asked, table, { inputEstimate: estimate });
+    cors(res);
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    // every event names itself in `type`; the stream ends with its last event, no [DONE]
+    const emit = (batch: responses.ResponseEvent[]) => {
+      for (const event of batch) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    let served: string | null = null;
+    try {
+      emit(events.start());
+      for (let r = first; !r.done; r = await it.next()) {
+        served ??= r.value.model ?? null;
+        emit(events.feed(r.value));
+      }
+      emit(events.finish());
+    } catch (e) {
+      if (!ac.signal.aborted) emit(events.fail(e));
+    }
+    if (!ac.signal.aborted) {
+      res.end();
+      done(200, `stream/${served}`);
+    }
+  };
+
   const server: Server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const path = (req.url ?? "/").split("?")[0].replace(/\/+$/, "") || "/";
     try {
@@ -398,11 +479,11 @@ export function createServer(llm: FreeLLM, opts: ServeOptions = {}): Server {
         sendJson(res, 200, {
           name: "freelm",
           version: VERSION,
-          endpoints: ["/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/models", "/health"],
+          endpoints: ["/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/models", "/health"],
         });
         return;
       }
-      if (req.method !== "POST" || !(CHAT_PATHS.has(path) || isAnthropicPath(path))) {
+      if (req.method !== "POST" || !(CHAT_PATHS.has(path) || isAnthropicPath(path) || RESPONSES_PATHS.has(path))) {
         const message = `no route for ${req.method} ${path}`;
         fail(res, path, 404, message, "not_found");
         return;
@@ -419,7 +500,11 @@ export function createServer(llm: FreeLLM, opts: ServeOptions = {}): Server {
       let body: any;
       try {
         body = JSON.parse(await readBody(req));
-        if (!body || typeof body !== "object" || !Array.isArray(body.messages)) throw new Error("body must be an object with a 'messages' list");
+        if (RESPONSES_PATHS.has(path)) {
+          if (!body || typeof body !== "object" || !(typeof body.input === "string" || Array.isArray(body.input))) {
+            throw new Error("body must be an object with an 'input' string or list");
+          }
+        } else if (!body || typeof body !== "object" || !Array.isArray(body.messages)) throw new Error("body must be an object with a 'messages' list");
       } catch (e: any) {
         if (e?.status) {
           res.setHeader("Connection", "close");
@@ -429,10 +514,11 @@ export function createServer(llm: FreeLLM, opts: ServeOptions = {}): Server {
       }
       if (COUNT_PATHS.has(path)) sendJson(res, 200, { input_tokens: estimateTokens(body) });
       else if (MESSAGES_PATHS.has(path)) await messagesRoute(req, res, body);
+      else if (RESPONSES_PATHS.has(path)) await responsesRoute(req, res, body);
       else await chat(req, res, body);
     } catch (e) {
       if (!res.headersSent) {
-        const [status, err] = isAnthropicPath(path) ? errorFor(e) : statusFor(e);
+        const [status, err] = isAnthropicPath(path) ? errorFor(e) : RESPONSES_PATHS.has(path) ? responses.errorFor(e) : statusFor(e);
         sendJson(res, status, err);
       } else res.end();
     }
@@ -467,6 +553,7 @@ export async function serve(
   process.stderr.write(`providers: ${names} · strategy: ${llm.strategy}\n`);
   process.stderr.write(`use it:    baseURL=${url}  apiKey=${apiKey ? "<your --api-key>" : "anything"}  model=auto\n`);
   process.stderr.write(`Anthropic: ANTHROPIC_BASE_URL=${url.slice(0, -3)}  (POST /v1/messages; or just run \`freelm claude\`)\n`);
+  process.stderr.write(`Responses: POST ${url}/responses  (the Codex CLI; or just run \`freelm codex\`)\n`);
   if (!LOOPBACK.has(host) && !apiKey) {
     process.stderr.write(
       "warning: listening beyond localhost without --api-key — anyone who can reach this port can spend your free quota\n",

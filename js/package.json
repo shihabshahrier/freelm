@@ -1,6 +1,6 @@
 {
   "name": "freelm",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Free LLM API for Node.js & TypeScript: OpenAI-compatible client and local endpoint over Gemini, Groq, OpenRouter, Cloudflare and more free tiers. Fast failover, zero deps.",
   "keywords": [
     "llm",
@@ -10,6 +10,9 @@
     "llm-api",
     "llm-gateway",
     "claude-code",
+    "codex",
+    "codex-cli",
+    "responses-api",
     "anthropic-api",
     "anthropic-compatible",
     "llm-router",

@@ -34,6 +34,9 @@ same commit, with tests in both.** File mapping is 1:1:
 | `server.py`             | `server.ts`            |
 | `anthropic_compat.py`   | `anthropic.ts`         |
 | `claude_code.py`        | `claude.ts`            |
+| `responses_compat.py`   | `responses.ts`         |
+| `codex_cli.py`          | `codex.ts`             |
+| `_launch.py`            | `launch.ts`            |
 | `_version.py`           | `version.ts`           |
 | —                       | `runtime.ts` (TS-only: env / Node built-ins without static `node:` imports) |
 
@@ -138,7 +141,7 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   one JSON schema shared by both languages (`provider:sha256(key)[:12]` →
   rpd/cooldown/disabled with wall-clock timestamps). Never write raw keys.
 - **CLI** (`_cli.py`/`cli.ts`): stdlib/zero-dep only (argparse /
-  `util.parseArgs`); commands `chat|models|health|doctor|serve|claude`; config/usage
+  `util.parseArgs`); commands `chat|models|health|doctor|serve|claude|codex`; config/usage
   errors exit 2, other freelm errors exit 1. `doctor` sends one tiny chat per
   key (`/models` returns 200 for dead keys on several providers, so it can't be
   trusted) and prints a fix + signup link per failure; the provider table
@@ -206,6 +209,41 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   writes and reads a file with each provider ALONE (temp `CLAUDE_CONFIG_DIR`):
   failover hides a provider that cannot serve it. That is how the Gemini
   thought-signature 400 was found (see `providers/google.py`).
+- **OpenAI Responses** (`responses_compat.py`/`responses.ts`): `serve` also
+  answers `POST /v1/responses`, the only wire format current Codex versions
+  speak. Translation only, like the Anthropic module, and it shares that
+  module's rules (tool calls sent whole, broken JSON becomes `{}`, output
+  capped, hosted tools and reasoning dropped). Its own: stateless, so
+  `previous_response_id` is refused; leading `developer`/`system` items join
+  the system message and a later one becomes a marked user turn; consecutive
+  user items are merged (Codex sends its context and the prompt as two); a
+  `namespace` tool group is flattened to `namespace__name` and the answer
+  carries `name` + `namespace` again; a `custom` (free-text) tool is a
+  function with one string field `input` and comes back as a
+  `custom_tool_call`; the echoed response has `tools: []` (Codex sends 40 KB
+  of them); every event carries `sequence_number`; there is no `[DONE]`
+  line. Errors are chosen for what Codex does with them: 503
+  `server_is_overloaded` is retried, 400 `context_length_exceeded` makes it
+  compact or stop, a 429 would NOT be retried. Text cut by the output limit
+  is `response.incomplete`, which Codex treats as final for that request; so
+  is a tool call cut by it (finish `length`, arguments not whole JSON), which
+  is dropped, never sent as `{}`. A silent stretch (tool arguments, hidden
+  reasoning) repeats `response.in_progress` every 25 chunks: Codex drops a
+  stream that is idle for 300 s. Tool arguments are parsed leniently in both
+  endpoints (a raw newline inside a JSON string is kept), and a free-text
+  tool whose arguments are not JSON at all gets them as its `input`.
+- **`codex`** (`codex_cli.py`/`codex.ts`): same private endpoint as `claude`
+  (both sit on `_launch.py`/`launch.ts`), then the `codex` binary with `-c`
+  overrides (`model_provider`, `model_providers.freelm`, `model`,
+  `model_context_window`) placed BEFORE the user's arguments so theirs win.
+  Never write to `~/.codex/config.toml`; the token goes in
+  `FREELM_CODEX_TOKEN` (the provider's `env_key`), never in argv. The
+  overrides are always arguments, so a Windows `.cmd` shim must resolve to
+  the script behind it or the launch is refused. Before a release that
+  touches either, run a real `freelm codex exec` task that writes and reads
+  a file with each provider ALONE and a temp `CODEX_HOME`. Codex's Linux
+  sandbox needs user namespaces; where they are blocked, run the test in a
+  throwaway container, never with the sandbox switched off on a real machine.
 - **TS timeouts:** `fetch` doesn't bound body reads. Non-stream: one timer
   spans headers *and* body, bounded by the call's remaining deadline. Streams:
   a headers timer, then each `reader.read()` raced against an inactivity timer

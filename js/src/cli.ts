@@ -1,4 +1,4 @@
-/** freelm CLI — chat / models / health / doctor / serve (npx freelm ...).
+/** freelm CLI — chat / models / health / doctor / serve / claude / codex (npx freelm ...).
  *
  *   freelm chat "explain failover in one line" [--model auto] [--stream] [--strategy smart]
  *   freelm models [--provider openrouter]
@@ -6,6 +6,7 @@
  *   freelm doctor [--json]                    # live-check every key, with fixes
  *   freelm serve [--port 4000] [--api-key K]  # local OpenAI-compatible endpoint
  *   freelm claude [-p "explain this repo"]    # Claude Code on free models
+ *   freelm codex [exec "explain this repo"]   # the Codex CLI on free models
  *   freelm --version
  *
  * Keys come from the environment (same vars as the library). Zero deps.
@@ -41,6 +42,9 @@ usage:
                                 local OpenAI-compatible endpoint (/v1/chat/completions, /v1/models)
   freelm claude [--model <alias|id>] [--fast-model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
                                 run Claude Code on free models (every other argument is passed to \`claude\`;
+                                after \`--\`, all of them are)
+  freelm codex [--model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
+                                run the Codex CLI on free models (every other argument is passed to \`codex\`;
                                 after \`--\`, all of them are)
   freelm --version
 
@@ -262,12 +266,14 @@ async function cmdServe(argv: string[]): Promise<number> {
 }
 
 const CLAUDE_OPTIONS = new Set(["--model", "--fast-model", "--port", "--strategy", "--log"]);
+const CODEX_OPTIONS = new Set(["--model", "--port", "--strategy", "--log"]);
 
-/** Split `freelm claude` arguments into freelm's options and Claude Code's, as
- * argparse's parse_known_args does in the Python CLI: a known option is taken
- * from anywhere before `--`; everything else, `--` onwards included, keeps its
- * order and goes to Claude Code (stripSeparator then drops that first `--`). */
-function claudeArgs(argv: string[]): { values: Record<string, string>; rest: string[] } {
+/** Split `freelm claude` / `freelm codex` arguments into freelm's options and
+ * the tool's, as argparse's parse_known_args does in the Python CLI: a known
+ * option is taken from anywhere before `--`; everything else, `--` onwards
+ * included, keeps its order and goes to the tool (stripSeparator then drops
+ * that first `--`). */
+function toolArgs(argv: string[], known: Set<string>): { values: Record<string, string>; rest: string[] } {
   const values: Record<string, string> = {};
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -278,7 +284,7 @@ function claudeArgs(argv: string[]): { values: Record<string, string>; rest: str
     }
     const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const name = eq > 0 ? arg.slice(0, eq) : arg;
-    if (!CLAUDE_OPTIONS.has(name)) {
+    if (!known.has(name)) {
       rest.push(arg);
       continue;
     }
@@ -296,7 +302,7 @@ function claudeArgs(argv: string[]): { values: Record<string, string>; rest: str
 }
 
 async function cmdClaude(argv: string[]): Promise<number> {
-  const { values, rest } = claudeArgs(argv);
+  const { values, rest } = toolArgs(argv, CLAUDE_OPTIONS);
   const port = Number(values.port ?? "0");
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port '${values.port}'`);
   const strategy = strategyOf(values.strategy);
@@ -311,8 +317,25 @@ async function cmdClaude(argv: string[]): Promise<number> {
   });
 }
 
+async function cmdCodex(argv: string[]): Promise<number> {
+  const { values, rest } = toolArgs(argv, CODEX_OPTIONS);
+  const port = Number(values.port ?? "0");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port '${values.port}'`);
+  const strategy = strategyOf(values.strategy);
+  const { stripSeparator } = await import("./launch.js");
+  const { runCodex } = await import("./codex.js");
+  return runCodex(stripSeparator(rest), {
+    providers: providersFromEnv(keyless()),
+    model: values.model ?? (env("FREELM_CODEX_MODEL") || null),
+    port,
+    logFile: values.log ?? null,
+    strategy,
+  });
+}
+
 const COMMANDS: Record<string, (argv: string[]) => Promise<number> | number> = {
   claude: cmdClaude,
+  codex: cmdCodex,
   chat: cmdChat,
   models: cmdModels,
   health: cmdHealth,
@@ -335,7 +358,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`unknown command '${cmd}'\n\n${HELP}`);
     return 2;
   }
-  // after `--` a `--help` is an argument (for `claude`, Claude Code's own)
+  // after `--` a `--help` is an argument (for `claude` and `codex`, the tool's own)
   const options = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
   if (options.includes("--help") || options.includes("-h")) {
     process.stdout.write(HELP);
@@ -356,7 +379,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write(`error: ${e.message}\n`);
       return 1;
     }
-    // an OS error (serve: port in use; claude: a FREELM_CLAUDE_BIN that does not exist)
+    // an OS error (serve: port in use; claude/codex: a FREELM_CLAUDE_BIN or FREELM_CODEX_BIN that does not exist)
     if (e?.code === "EADDRINUSE" || e?.code === "EACCES" || typeof e?.syscall === "string") {
       process.stderr.write(`error: ${e.message}\n`);
       return 1;
