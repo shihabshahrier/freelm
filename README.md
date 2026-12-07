@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/freelm-logo-dark.png">
+    <img src="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/freelm-logo-light.png" alt="freelm: free LLM API for Python and Node.js" width="340">
+  </picture>
+</p>
+
 # freelm — free LLM API for Python & Node.js (OpenAI-compatible, auto-failover)
 
 [![PyPI](https://img.shields.io/pypi/v/freelm?label=PyPI)](https://pypi.org/project/freelm/)
@@ -27,7 +34,8 @@ print(llm.text("Explain failover in one sentence."))
 
 ## Start in 60 seconds
 
-**Zero keys?** `pip install freelm && freelm chat "hello"` already works: with no keys configured, the CLI falls
+**Zero keys?** `pip install freelm && freelm chat "hello"` already works (or, with nothing installed,
+`uvx freelm chat "hello"` / `npx freelm chat "hello"`): with no keys configured, the CLI falls
 back to keyless public endpoints ([Kilo Gateway](https://kilo.ai) free routes, [OVHcloud AI Endpoints](https://endpoints.ai.cloud.ovh.net)
 anonymous tier) and says so. Their limits are low and free routes may log prompts, so for real use:
 
@@ -194,10 +202,10 @@ and `freelm doctor` tells you what works right now. The built-in model lists wer
 | `vendor/model-id` | exactly this model, routed only to providers that list it |
 | `["vendor/id", "chat:fast"]` | an ordered per-call fallback chain |
 
-Bias selection with `prefer=["gemini-2.5-flash", "gpt-oss"]` (exact id or substring), order a static list with
+Bias selection with `prefer=["gemini-3.6-flash", "gpt-oss"]` (exact id or substring), order a static list with
 `ModelSpec(priority=)`, or rank providers with `priority=` (lower = first).
 
-> **Thinking models** (gemini-2.5-flash, gpt-oss, ...) can spend a small `max_tokens` budget on hidden reasoning and
+> **Thinking models** (gemini-3.6-flash, gpt-oss, ...) can spend a small `max_tokens` budget on hidden reasoning and
 > return empty text — give them ≥ 128 tokens or use `auto`, which prefers non-thinking models.
 
 ## Configuration
@@ -246,7 +254,7 @@ the **library** for your own code, with the server optional:
 | [freellmpool](https://github.com/0xzr/freellmpool) | Python library + proxy over free providers | freelm also ships a zero-dependency TypeScript package with the same behaviour (Node, Workers, browsers) |
 | [LiteLLM](https://github.com/BerriAI/litellm) | SDK + proxy for 100+ providers, paid and free | Better for paid production traffic. freelm is free-only, one dependency, with per-key quota state, free-model discovery and failover tuned to how free tiers break |
 | [any-llm](https://github.com/mozilla-ai/any-llm), [aisuite](https://github.com/andrewyng/aisuite), [llm](https://github.com/simonw/llm) | Unified interfaces across providers | They unify the API; freelm also pools keys, tracks free quotas and fails over when a free tier gives out |
-| [OpenRouter](https://openrouter.ai) | One hosted aggregator | One of freelm's pools — when its free models are throttled, freelm moves to Gemini, Groq, Cloudflare, Z.ai, Cohere or NIM directly |
+| [OpenRouter](https://openrouter.ai) | One hosted aggregator | One of freelm's pools — when its free models are throttled, freelm moves to Gemini, Groq, Cloudflare, Z.ai, Cohere, Requesty or NIM directly |
 | [gpt4free](https://github.com/xtekky/gpt4free) | Reverse-engineered chat endpoints | freelm only uses providers' official free tiers with your own keys |
 | LangChain / LlamaIndex | Orchestration frameworks | Use freelm under them via `freelm serve` or the OpenAI-compatible shim |
 
@@ -262,6 +270,20 @@ Yes. `freelm.compat.OpenAI` is a drop-in for the OpenAI SDK, and `freelm serve` 
 `/v1/chat/completions` endpoint, both backed by free tiers (Gemini, Groq, OpenRouter, Cloudflare Workers AI, Z.ai,
 Cohere, Requesty, NVIDIA NIM)
 with streaming, tool calling and automatic failover.
+
+### Is freelm the same as FreeLLMAPI?
+No. They are separate projects with similar names. **freelm** (this repository, `pip install freelm` or
+`npm install freelm`, by Shahriar Labs) is a library you import into Python or TypeScript code, with an optional
+local endpoint (`freelm serve`). [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) is a server you host
+that puts free providers behind one `/v1` endpoint. Pick freelm when you want failover inside your own code with
+nothing to run; see [How freelm compares](#how-freelm-compares).
+
+### How many free LLM requests a day can I get?
+It depends on which free keys you add. Limits the providers publish, as checked on 2026-12-07: Groq 1,000 requests
+a day per model on three free chat models; OpenRouter 50 a day (1,000 after $10 of lifetime credit); Requesty 200
+a day; Cloudflare Workers AI 10,000 Neurons a day (a few hundred chats); Cohere 1,000 calls a month on a trial key;
+Google Gemini's per-model daily limits on top. With no key at all, Kilo Gateway's free routes allow about 200
+requests an hour per IP. freelm counts each key's usage and moves to the next provider when one runs out.
 
 ### How do I use free LLMs in OpenCode, OpenClaw, Hermes, Cline, Continue, Open WebUI or n8n?
 Run `freelm serve` and set the tool's OpenAI base URL to `http://127.0.0.1:4000/v1` with model `auto` — see the
