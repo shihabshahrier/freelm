@@ -288,6 +288,10 @@ function toolArgs(argv: string[], known: Set<string>): { values: Record<string, 
       values[arg.slice(2)] = "1";
       continue;
     }
+    if (arg.startsWith("--") && TOOL_FLAGS.has(arg.split("=")[0])) {
+      // as argparse: a flag given a value is an error, not something to pass on to the tool
+      throw new UsageError(`argument ${arg.split("=")[0]}: ignored explicit argument '${arg.slice(arg.indexOf("=") + 1)}'`);
+    }
     const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const name = eq > 0 ? arg.slice(0, eq) : arg;
     if (!known.has(name)) {

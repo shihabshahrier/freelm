@@ -25,11 +25,13 @@ def secret_vars() -> Tuple[str, ...]:
 
 
 def without_keys(environ: Mapping[str, str], *, pass_keys: bool = False) -> Dict[str, str]:
-    """The environment the tool starts with. The provider keys stay with
-    freelm: the tool reaches the models through the local endpoint and has no
-    use for them, while a model that can run commands could print them, and a
-    free tier may keep what it is sent. ``pass_keys`` hands them on anyway,
-    for a project whose own scripts need one."""
+    """The environment the tool starts with, without the provider keys: the
+    tool reaches the models through the local endpoint and has no use for
+    them, and this way an ``env`` or a crash dump inside the session does not
+    carry them into a prompt (a free tier may keep what it is sent). It is not
+    a sandbox: anything running as the same user can still find them, in
+    freelm's own process or in a shell start-up file. ``pass_keys`` hands them
+    on, for a project whose own scripts need one."""
     if pass_keys:
         return dict(environ)
     hidden = set(secret_vars())
@@ -37,13 +39,21 @@ def without_keys(environ: Mapping[str, str], *, pass_keys: bool = False) -> Dict
     return {k: v for k, v in environ.items() if (k.upper() if os.name == "nt" else k) not in hidden}
 
 
+def held_back(environ: Mapping[str, str], *, pass_keys: bool = False) -> List[str]:
+    """The variables that are set and will not reach the tool, by name."""
+    if pass_keys:
+        return []
+    hidden = set(secret_vars())
+    return sorted(k for k, v in environ.items() if v and (k.upper() if os.name == "nt" else k) in hidden)
+
+
 def keys_note(environ: Mapping[str, str], *, pass_keys: bool = False) -> str:
-    """The banner's words about it; empty when nothing was held back."""
-    held = len(environ) - len(without_keys(environ, pass_keys=pass_keys))
-    if not held:
+    """The banner's words about it, with the names: a script that misses one
+    should be easy to explain. Empty when nothing was held back."""
+    names = held_back(environ, pass_keys=pass_keys)
+    if not names:
         return ""
-    return (f"; {held} provider key variable{'' if held == 1 else 's'} kept out of its environment "
-            "(--pass-keys hands them on)")
+    return "; kept out of its environment (--pass-keys hands them on): " + ", ".join(names)
 
 
 def pass_keys_default() -> bool:

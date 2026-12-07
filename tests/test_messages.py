@@ -505,8 +505,10 @@ def test_provider_keys_stay_with_freelm(monkeypatch):
     assert "GEMINI_API_KEY" not in env and "FREELM_SERVER_KEY" not in env and env["OPENAI_API_KEY"] == "sk-own"
     assert claude_env(parent, "http://x", "t", pass_keys=True)["GEMINI_API_KEY"] == "g"
     assert "CO_API_KEY" not in codex_env(parent, "t") and codex_env(parent, "t", pass_keys=True)["CO_API_KEY"] == "c"
-    assert keys_note(parent) == "; 4 provider key variables kept out of its environment (--pass-keys hands them on)"
-    assert "; 1 provider key variable kept" in keys_note({"GROQ_API_KEY": "x"})
+    assert keys_note(parent) == ("; kept out of its environment (--pass-keys hands them on): "
+                                 "CO_API_KEY, FREELM_GROQ_KEYS, FREELM_SERVER_KEY, GEMINI_API_KEY")
+    # a blank variable (a copied .env.example) is removed too, and not announced
+    assert without_keys({"GROQ_API_KEY": ""}) == {} and keys_note({"GROQ_API_KEY": "", "PATH": "/bin"}) == ""
     assert keys_note(parent, pass_keys=True) == "" and keys_note({"PATH": "/bin"}) == ""
     monkeypatch.delenv("FREELM_PASS_KEYS", raising=False)
     assert pass_keys_default() is False

@@ -27,7 +27,7 @@ your free keys, with one command and nothing written to their config
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/demo.gif" alt="freelm claude: Claude Code writing a file, answered by free models" width="760">
-  <br><sub>A real run, recorded 2026-12-08: about 8 seconds and three requests, all answered by a free model.</sub>
+  <br><sub>A real run, recorded 2026-12-08: about 11 seconds and five requests, all answered by a free model.</sub>
 </p>
 
 ```bash
@@ -112,8 +112,9 @@ freelm claude -p "explain this repo"   # every other argument goes to `claude`
 `freelm claude` starts the router on a private local port with a one-time token and runs
 [Claude Code](https://claude.com/claude-code) pointed at it. The redirect is a few environment variables on that one
 process: nothing is written to Claude Code's settings, and your Claude login is left as it was. Your provider keys
-stay with freelm: they are taken out of Claude Code's environment, so a model that runs a command cannot print them
-(`--pass-keys` hands them on when your own scripts need one). A call that carries
+are left out of Claude Code's environment, so an `env` or a crash dump inside the session does not carry them into
+a prompt, and the start-up line names the variables held back (`--pass-keys` hands them on when your own scripts
+need one). That is tidiness, not a sandbox: anything running as you can still find them. A call that carries
 tools goes to a free model that can call tools, the small background calls (titles, summaries) go to a fast one, and
 failover works as everywhere else. `--model large` (or any alias or id) pins every call; `--log FILE` records which
 model served each request.

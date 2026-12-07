@@ -6,14 +6,16 @@ All notable changes to `freelm` are documented here. Format follows
 ## [0.7.1] - 2026-12-09
 
 ### Changed
-- **`freelm claude` and `freelm codex` keep your provider keys to themselves.**
-  The tool reaches the models through the local endpoint and never needed the
-  keys, but it inherited them with the rest of the environment, so a model
-  that runs a shell command could print them, and a free tier may keep what
-  it is sent. Every variable freelm reads a key from (and `FREELM_SERVER_KEY`)
-  is now left out of the tool's environment, and the start-up line says how
-  many were held back. `--pass-keys` or `FREELM_PASS_KEYS=1` hands them on,
-  for a project whose own scripts need one. Python and Node.
+- **`freelm claude` and `freelm codex` no longer hand your provider keys to
+  the tool.** It reaches the models through the local endpoint and never
+  needed them, but it inherited them with the rest of the environment, so an
+  `env` or a crash dump inside a session put them into a prompt, and a free
+  tier may keep what it is sent. Every variable freelm reads a key from (and
+  `FREELM_SERVER_KEY`) is now left out of the tool's environment, and the
+  start-up line names the ones held back. `--pass-keys` or
+  `FREELM_PASS_KEYS=1` hands them on, for a project whose own scripts need
+  one (wrangler and `CLOUDFLARE_API_TOKEN`, say). This is not a sandbox: a
+  process running as you can still find the keys elsewhere. Python and Node.
 
 ### Added
 - The launchers are checked on Windows in CI: both CLIs start a stand-in

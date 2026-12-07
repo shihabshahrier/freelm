@@ -1,6 +1,7 @@
 """Start ``freelm claude`` and ``freelm codex`` against stand-ins for the real
-tools and check what reaches them: the arguments unchanged, a working private
-endpoint, the provider keys held back, the exit code passed on.
+tools and check what reaches them: the arguments unchanged, a private endpoint
+that takes the token it was given and no other, the provider keys held back,
+the exit code passed on.
 
 CI runs this on Windows, where npm installs both tools as ``.cmd`` shims and a
 shim only runs through cmd.exe, which would run or expand parts of a prompt.
@@ -41,18 +42,23 @@ const report = (extra) => {
   const leaked = Object.keys(process.env).filter((k) => k.toUpperCase() === "GROQ_API_KEY");
   fs.writeFileSync(process.env.SMOKE_OUT, JSON.stringify({ args, leaked, ...extra }));
 };
-http
-  .get(base + "/health", { headers: { authorization: "Bearer " + token } }, (res) => {
-    res.resume();
-    res.on("end", () => {
-      report({ status: res.statusCode });
-      process.exit(7);
+// GET /v1 is behind the token (GET /health is not): once with it, once with another
+const ask = (bearer, then) =>
+  http
+    .get(base + "/v1", { headers: { authorization: "Bearer " + bearer } }, (res) => {
+      res.resume();
+      res.on("end", () => then(res.statusCode));
+    })
+    .on("error", (e) => {
+      report({ error: String(e) });
+      process.exit(3);
     });
-  })
-  .on("error", (e) => {
-    report({ error: String(e) });
-    process.exit(3);
-  });
+ask(token, (status) =>
+  ask("not-the-token", (denied) => {
+    report({ status, denied });
+    process.exit(7);
+  }),
+);
 """
 
 # what `npm install -g` writes next to node_modules on Windows
@@ -102,7 +108,9 @@ def launch(cli: List[str], tool: str, exe: Path, work: Path, *, options: List[st
         out.unlink()
     env = without_keys(os.environ)
     env.pop("FREELM_PASS_KEYS", None)
-    env.update(GROQ_API_KEY="gsk_smoke_test_not_a_key", SMOKE_OUT=str(out), SMOKE_TOOL=tool)
+    # Windows names are case-insensitive: a lower-case one must be held back too
+    env.update({"groq_api_key" if WINDOWS else "GROQ_API_KEY": "gsk_smoke_test_not_a_key"},
+               SMOKE_OUT=str(out), SMOKE_TOOL=tool)
     if explicit:  # found by FREELM_<TOOL>_BIN
         env[f"FREELM_{tool.upper()}_BIN"] = str(exe)
     else:  # found on PATH
@@ -133,19 +141,24 @@ def main(argv: List[str]) -> int:
             seen = run["seen"] or {}
             label = f"{which} cli, freelm {tool}"
             good &= check(f"{label}: the stand-in ran and its exit code came back", run["code"] == 7, run)
-            good &= check(f"{label}: arguments arrived unchanged", seen.get("args", [])[-len(run["sent"]):] == run["sent"],
-                          seen.get("args"))
-            good &= check(f"{label}: the private endpoint answered", seen.get("status") == 200, seen)
+            got = seen.get("args", [])
+            ours = got[:-len(run["sent"])]  # Codex only: freelm's own `-c key=value` pairs, nothing else
+            framed = len(ours) == (0 if tool == "claude" else len(ours) // 2 * 2) and all(a == "-c" for a in ours[::2])
+            good &= check(f"{label}: arguments arrived unchanged", got[len(ours):] == run["sent"] and framed, got)
+            good &= check(f"{label}: the private endpoint took its token and refused another",
+                          seen.get("status") == 200 and seen.get("denied") == 401, seen)
             good &= check(f"{label}: provider keys held back", seen.get("leaked") == [], seen.get("leaked"))
             good &= check(f"{label}: nothing in the prompt was run", not (work / "pwned.txt").exists(), "pwned.txt exists")
             run = launch(cli, tool, exe, work, options=["--pass-keys"], explicit=tool == "codex")
             leaked = (run["seen"] or {}).get("leaked")
-            good &= check(f"{label} --pass-keys: provider keys handed on", run["code"] == 7 and leaked == ["GROQ_API_KEY"], run)
+            good &= check(f"{label} --pass-keys: provider keys handed on",
+                          run["code"] == 7 and [k.upper() for k in leaked or []] == ["GROQ_API_KEY"], run)
             if WINDOWS:
                 bare = install(Path(tmp, tool, "bare"), tool, target=False)
                 run = launch(cli, tool, bare, work, options=[], explicit=True)
                 good &= check(f"{label}: a .cmd with nothing known behind it is refused, not run through cmd.exe",
-                              run["code"] == 2 and run["seen"] is None and not (work / "pwned.txt").exists(), run)
+                              run["code"] == 2 and "cmd.exe" in str(run["stderr"]) and run["seen"] is None
+                              and not (work / "pwned.txt").exists(), run)
     print("all good" if good else "FAILED")
     return 0 if good else 1
 

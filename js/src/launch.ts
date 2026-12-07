@@ -17,11 +17,13 @@ export const PASS_KEYS_VAR = "FREELM_PASS_KEYS";
 /** Every variable a provider key is read from, and the server's own key. */
 export const secretVars = (): string[] => [...PROVIDER_ENV.flatMap((spec) => spec.keyVars), "FREELM_SERVER_KEY"];
 
-/** The environment the tool starts with. The provider keys stay with freelm:
- * the tool reaches the models through the local endpoint and has no use for
- * them, while a model that can run commands could print them, and a free tier
- * may keep what it is sent. `passKeys` hands them on anyway, for a project
- * whose own scripts need one. */
+/** The environment the tool starts with, without the provider keys: the tool
+ * reaches the models through the local endpoint and has no use for them, and
+ * this way an `env` or a crash dump inside the session does not carry them
+ * into a prompt (a free tier may keep what it is sent). It is not a sandbox:
+ * anything running as the same user can still find them, in freelm's own
+ * process or in a shell start-up file. `passKeys` hands them on, for a
+ * project whose own scripts need one. */
 export function withoutKeys(environ: Record<string, string | undefined>, passKeys = false): Record<string, string> {
   // Windows variable names are case-insensitive: `groq_api_key` is the same variable
   const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
@@ -31,11 +33,21 @@ export function withoutKeys(environ: Record<string, string | undefined>, passKey
   return out;
 }
 
-/** The banner's words about it; empty when nothing was held back. */
+/** The variables that are set and will not reach the tool, by name. */
+export function heldBack(environ: Record<string, string | undefined>, passKeys = false): string[] {
+  if (passKeys) return [];
+  const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
+  const hidden = new Set(secretVars());
+  return Object.keys(environ)
+    .filter((k) => environ[k] && hidden.has(norm(k)))
+    .sort();
+}
+
+/** The banner's words about it, with the names: a script that misses one
+ * should be easy to explain. Empty when nothing was held back. */
 export function keysNote(environ: Record<string, string | undefined>, passKeys = false): string {
-  const held = Object.keys(withoutKeys(environ, true)).length - Object.keys(withoutKeys(environ, passKeys)).length;
-  if (!held) return "";
-  return `; ${held} provider key variable${held === 1 ? "" : "s"} kept out of its environment (--pass-keys hands them on)`;
+  const names = heldBack(environ, passKeys);
+  return names.length ? `; kept out of its environment (--pass-keys hands them on): ${names.join(", ")}` : "";
 }
 
 export const passKeysDefault = (): boolean =>

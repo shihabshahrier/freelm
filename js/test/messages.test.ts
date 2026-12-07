@@ -729,8 +729,22 @@ describe("freelm claude", () => {
     expect(claudeEnv(parent, "http://x", "t", { passKeys: true }).GEMINI_API_KEY).toBe("g");
     expect("CO_API_KEY" in codexEnv(parent, "t")).toBe(false);
     expect(codexEnv(parent, "t", { passKeys: true }).CO_API_KEY).toBe("c");
-    expect(keysNote(parent)).toBe("; 4 provider key variables kept out of its environment (--pass-keys hands them on)");
-    expect(keysNote({ GROQ_API_KEY: "x" })).toContain("; 1 provider key variable kept");
+    expect(keysNote(parent)).toBe(
+      "; kept out of its environment (--pass-keys hands them on): CO_API_KEY, FREELM_GROQ_KEYS, FREELM_SERVER_KEY, GEMINI_API_KEY",
+    );
+    // a blank variable (a copied .env.example) is removed too, and not announced
+    expect(withoutKeys({ GROQ_API_KEY: "" })).toEqual({});
+    expect(keysNote({ GROQ_API_KEY: "", PATH: "/bin" })).toBe("");
+    // Windows variable names are case-insensitive
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      expect(withoutKeys({ groq_api_key: "x", Path: "p" })).toEqual({ Path: "p" });
+      expect(keysNote({ groq_api_key: "x" })).toContain(": groq_api_key");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    expect(withoutKeys({ groq_api_key: "x" })).toEqual({ groq_api_key: "x" }); // elsewhere it is another variable
     expect(keysNote(parent, true)).toBe("");
     expect(keysNote({ PATH: "/bin" })).toBe("");
     delete process.env.FREELM_PASS_KEYS;
@@ -863,6 +877,7 @@ describe("freelm claude", () => {
       expect(seen.args).toEqual(["-p", "hi", "--port", "1"]);
       expect(seen.fastModel).toBe("fast");
       expect(await main(["claude", "--model"])).toBe(2);
+      expect(await main(["claude", "--pass-keys=1"])).toBe(2); // a flag takes no value, as in the Python CLI
       expect(await main(["health", "--bogus"])).toBe(2);
     } finally {
       vi.mocked(runClaude).mockReset();
