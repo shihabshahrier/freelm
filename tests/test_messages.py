@@ -489,6 +489,33 @@ def test_claude_env():
     assert fast_only["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "b" and "ANTHROPIC_MODEL" not in fast_only
 
 
+def test_provider_keys_stay_with_freelm(monkeypatch):
+    from freelm._launch import keys_note, pass_keys_default, secret_vars, without_keys
+    from freelm.codex_cli import codex_env
+
+    parent = {"PATH": "/bin", "GEMINI_API_KEY": "g", "FREELM_GROQ_KEYS": "a,b", "CO_API_KEY": "c",
+              "FREELM_SERVER_KEY": "s", "CLOUDFLARE_ACCOUNT_ID": "0" * 32, "OPENAI_API_KEY": "sk-own"}
+    kept = {"PATH": "/bin", "CLOUDFLARE_ACCOUNT_ID": "0" * 32, "OPENAI_API_KEY": "sk-own"}
+    assert without_keys(parent) == kept and parent["GEMINI_API_KEY"] == "g"
+    assert without_keys(parent, pass_keys=True) == parent
+    for name in ("OPENROUTER_API_KEY", "NVIDIA_API_KEY", "ZAI_API_KEY", "REQUESTY_API_KEY", "KILO_API_KEY",
+                 "CLOUDFLARE_API_TOKEN"):
+        assert name in secret_vars()
+    env = claude_env(parent, "http://x", "t")
+    assert "GEMINI_API_KEY" not in env and "FREELM_SERVER_KEY" not in env and env["OPENAI_API_KEY"] == "sk-own"
+    assert claude_env(parent, "http://x", "t", pass_keys=True)["GEMINI_API_KEY"] == "g"
+    assert "CO_API_KEY" not in codex_env(parent, "t") and codex_env(parent, "t", pass_keys=True)["CO_API_KEY"] == "c"
+    assert keys_note(parent) == ("; kept out of its environment (--pass-keys hands them on): "
+                                 "CO_API_KEY, FREELM_GROQ_KEYS, FREELM_SERVER_KEY, GEMINI_API_KEY")
+    # a blank variable (a copied .env.example) is removed too, and not announced
+    assert without_keys({"GROQ_API_KEY": ""}) == {} and keys_note({"GROQ_API_KEY": "", "PATH": "/bin"}) == ""
+    assert keys_note(parent, pass_keys=True) == "" and keys_note({"PATH": "/bin"}) == ""
+    monkeypatch.delenv("FREELM_PASS_KEYS", raising=False)
+    assert pass_keys_default() is False
+    monkeypatch.setenv("FREELM_PASS_KEYS", "Yes")
+    assert pass_keys_default() is True
+
+
 _FAKE_CLAUDE = """#!{python}
 import json, os, sys, urllib.request
 req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages?beta=true",
@@ -496,7 +523,8 @@ req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages?be
                       "messages": [{{"role": "user", "content": " ".join(sys.argv[1:])}}]}}).encode(),
     headers={{"Authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json"}})
 reply = json.load(urllib.request.urlopen(req, timeout=10))
-print("REPLY", reply["content"][0]["text"], "KEY", os.environ.get("ANTHROPIC_API_KEY", "none"))
+print("REPLY", reply["content"][0]["text"], "KEY", os.environ.get("ANTHROPIC_API_KEY", "none"),
+      "GROQ", os.environ.get("GROQ_API_KEY", "none"))
 sys.exit(7)
 """
 
@@ -509,13 +537,19 @@ def test_run_claude_serves_the_child_and_returns_its_exit_code(tmp_path, monkeyp
     fake.write_text(_FAKE_CLAUDE.format(python=sys.executable))
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-real")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-mine")
+    monkeypatch.delenv("FREELM_PASS_KEYS", raising=False)
     log = tmp_path / "requests.log"
     code = run_claude(["-p", "hello there"], [OpenRouter("k", discover=False)], executable=str(fake),
                       log_file=str(log))
     out, err = capfd.readouterr()
     assert code == 7
-    assert "REPLY pong KEY none" in out
+    assert "REPLY pong KEY none GROQ none" in out  # the provider key stayed with freelm
     assert "Claude Code on free models (openrouter) via http://127.0.0.1:" in err
+    assert "kept out of its environment (--pass-keys hands them on)" in err
+    assert run_claude(["-p", "hello there"], [OpenRouter("k", discover=False)], executable=str(fake), pass_keys=True) == 7
+    out, err = capfd.readouterr()
+    assert "KEY none GROQ gsk-mine" in out and "kept out" not in err
     assert json.loads(route.calls.last.request.content)["messages"][-1]["content"] == "-p hello there"
     assert "POST /v1/messages 200" in log.read_text()
 

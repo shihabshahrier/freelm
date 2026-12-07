@@ -183,8 +183,8 @@ overloaded models on the first 404/410/503 instead of retrying them.
 npx freelm chat "explain failover in one line" --model chat:fast --stream
 npx freelm doctor [--json]
 npx freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-fallback]
-npx freelm claude [--model MODEL] [--log FILE] [claude arguments...]
-npx freelm codex [--model MODEL] [--log FILE] [codex arguments...]
+npx freelm claude [--model MODEL] [--log FILE] [--pass-keys] [claude arguments...]
+npx freelm codex [--model MODEL] [--log FILE] [--pass-keys] [codex arguments...]
 npx freelm models --provider groq
 npx freelm health
 ```

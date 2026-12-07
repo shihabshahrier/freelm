@@ -12,7 +12,7 @@
  * Codex in an environment variable, never in its arguments. */
 import type { FreeLLMOptions } from "./client.js";
 import { providersFromEnv } from "./config.js";
-import { findExecutable, isWindows, launchPrefix, runChild } from "./launch.js";
+import { findExecutable, isWindows, keysNote, launchPrefix, passKeysDefault, runChild, withoutKeys } from "./launch.js";
 import { Provider } from "./providers/base.js";
 
 export const INSTALL_HINT =
@@ -53,7 +53,12 @@ export function codexConfig(
 }
 
 /** The environment for the Codex process: the user's own, plus the token. */
-export function codexEnv(environ: Record<string, string | undefined>, token: string): Record<string, string> {
+export function codexEnv(
+  environ: Record<string, string | undefined>,
+  token: string,
+  { passKeys = false }: { passKeys?: boolean } = {},
+): Record<string, string> {
+  environ = withoutKeys(environ, passKeys); // the provider keys stay with freelm, see launch.ts
   // Windows variable names are case-insensitive: a `freelm_codex_token` would be a second copy
   const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
   const out: Record<string, string> = {};
@@ -73,11 +78,14 @@ export interface RunCodexOptions extends FreeLLMOptions {
   logFile?: string | null;
   /** The `codex` binary (default: FREELM_CODEX_BIN, then PATH). */
   executable?: string | null;
+  /** Let Codex see the provider keys (default: FREELM_PASS_KEYS, else no). */
+  passKeys?: boolean | null;
 }
 
 /** Run Codex against a private freelm endpoint; resolves with its exit code. */
 export async function runCodex(codexArgs: string[] = [], opts: RunCodexOptions = {}): Promise<number> {
-  const { providers, model = null, port = 0, logFile = null, executable = null, ...clientOpts } = opts;
+  const { providers, model = null, port = 0, logFile = null, executable = null, passKeys = null, ...clientOpts } = opts;
+  const keep = passKeys ?? passKeysDefault();
   const exe = findExecutable("codex", executable, "FREELM_CODEX_BIN");
   if (!exe) {
     process.stderr.write(INSTALL_HINT + "\n");
@@ -91,8 +99,11 @@ export async function runCodex(codexArgs: string[] = [], opts: RunCodexOptions =
   }
   const provs = providers ?? providersFromEnv();
   return runChild(
-    (base, token) => [[...prefix, ...codexConfig(base, { model: model || "auto" }), ...codexArgs], codexEnv(process.env, token)],
+    (base, token) => [
+      [...prefix, ...codexConfig(base, { model: model || "auto" }), ...codexArgs],
+      codexEnv(process.env, token, { passKeys: keep }),
+    ],
     provs,
-    { ...clientOpts, what: "Codex", port, logFile },
+    { ...clientOpts, note: keysNote(process.env, keep), what: "Codex", port, logFile },
   );
 }

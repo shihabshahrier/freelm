@@ -3,6 +3,7 @@
  * code. Node built-ins are loaded at runtime (runtime.ts), like the server's. */
 import type { Server } from "node:http";
 import { FreeLLM, FreeLLMOptions } from "./client.js";
+import { PROVIDER_ENV } from "./config.js";
 import { ConfigError } from "./errors.js";
 import { Provider } from "./providers/base.js";
 import { builtin, env } from "./runtime.js";
@@ -10,6 +11,47 @@ import { createServer } from "./server.js";
 import { VERSION } from "./version.js";
 
 export const isWindows = () => (globalThis as any).process?.platform === "win32";
+
+export const PASS_KEYS_VAR = "FREELM_PASS_KEYS";
+
+/** Every variable a provider key is read from, and the server's own key. */
+export const secretVars = (): string[] => [...PROVIDER_ENV.flatMap((spec) => spec.keyVars), "FREELM_SERVER_KEY"];
+
+/** The environment the tool starts with, without the provider keys: the tool
+ * reaches the models through the local endpoint and has no use for them, and
+ * this way an `env` or a crash dump inside the session does not carry them
+ * into a prompt (a free tier may keep what it is sent). It is not a sandbox:
+ * anything running as the same user can still find them, in freelm's own
+ * process or in a shell start-up file. `passKeys` hands them on, for a
+ * project whose own scripts need one. */
+export function withoutKeys(environ: Record<string, string | undefined>, passKeys = false): Record<string, string> {
+  // Windows variable names are case-insensitive: `groq_api_key` is the same variable
+  const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
+  const hidden = new Set(passKeys ? [] : secretVars());
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(environ)) if (typeof v === "string" && !hidden.has(norm(k))) out[k] = v;
+  return out;
+}
+
+/** The variables that are set and will not reach the tool, by name. */
+export function heldBack(environ: Record<string, string | undefined>, passKeys = false): string[] {
+  if (passKeys) return [];
+  const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
+  const hidden = new Set(secretVars());
+  return Object.keys(environ)
+    .filter((k) => environ[k] && hidden.has(norm(k)))
+    .sort();
+}
+
+/** The banner's words about it, with the names: a script that misses one
+ * should be easy to explain. Empty when nothing was held back. */
+export function keysNote(environ: Record<string, string | undefined>, passKeys = false): string {
+  const names = heldBack(environ, passKeys);
+  return names.length ? `; kept out of its environment (--pass-keys hands them on): ${names.join(", ")}` : "";
+}
+
+export const passKeysDefault = (): boolean =>
+  ["1", "true", "yes", "on"].includes((env(PASS_KEYS_VAR) || "").trim().toLowerCase());
 
 function isFile(file: string): boolean {
   try {
@@ -160,6 +202,8 @@ export interface RunChildOptions extends FreeLLMOptions {
   port?: number;
   /** Append one line per request here (the terminal belongs to the child). */
   logFile?: string | null;
+  /** Added to the banner line (what happened to the provider keys). */
+  note?: string;
 }
 
 /** Serve `providers` on a private local endpoint, run the command
@@ -170,7 +214,7 @@ export async function runChild(
   providers: Provider[],
   opts: RunChildOptions,
 ): Promise<number> {
-  const { what, port = 0, logFile = null, ...clientOpts } = opts;
+  const { what, port = 0, logFile = null, note = "", ...clientOpts } = opts;
   const fs = builtin("node:fs");
   const crypto = builtin("node:crypto");
   if (!fs || !crypto) throw new ConfigError(`freelm needs Node.js (node:fs, node:crypto) to start ${what}`);
@@ -187,7 +231,7 @@ export async function runChild(
     });
     const base = `http://127.0.0.1:${(srv.address() as any).port}`;
     const names = providers.map((p) => p.name).join(", ");
-    process.stderr.write(`freelm ${VERSION}: ${what} on free models (${names}) via ${base}\n`);
+    process.stderr.write(`freelm ${VERSION}: ${what} on free models (${names}) via ${base}${note}\n`);
     const [argv, childEnv] = start(base, token);
     return await spawnChild(argv, childEnv, what);
   } finally {

@@ -199,7 +199,10 @@ first (which keys work today), then `examples/e2e_smoke.py` /
 - **`claude`** (`claude_code.py`/`claude.ts`): private endpoint on 127.0.0.1
   with a one-time token, then the `claude` binary as a child with
   `ANTHROPIC_BASE_URL` (no `/v1`) and `ANTHROPIC_AUTH_TOKEN`. Never write to
-  Claude Code's config. No model variables are set unless `--model` is given
+  Claude Code's config. Both launchers take the provider keys (every
+  `key_vars` name in `config.py`, plus `FREELM_SERVER_KEY`) out of the child's
+  environment unless `--pass-keys` / `FREELM_PASS_KEYS=1`: a new provider's
+  key variable is covered as soon as it is in `PROVIDER_ENV`. No model variables are set unless `--model` is given
   (a made-up id makes Claude Code print an unrecognized-model warning).
   SIGTERM/SIGHUP are passed to the child, SIGINT is not (the terminal already
   delivers Ctrl+C to it). On Windows, arguments must never reach a `cmd.exe`

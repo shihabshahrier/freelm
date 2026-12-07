@@ -16,7 +16,7 @@ import os
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from ._launch import find_executable, launch_prefix, run_child
+from ._launch import find_executable, keys_note, launch_prefix, pass_keys_default, run_child, without_keys
 from ._launch import strip_separator as _strip_separator  # noqa: F401 - the CLI imports it from here
 from .anthropic_compat import DEFAULT_MAX_OUTPUT
 
@@ -58,14 +58,16 @@ _FAST_VARS = ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL")
 
 
 def claude_env(environ: Mapping[str, str], base_url: str, token: str, *, model: Optional[str] = None,
-               fast_model: Optional[str] = None) -> Dict[str, str]:
+               fast_model: Optional[str] = None, pass_keys: bool = False) -> Dict[str, str]:
     """The environment for a Claude Code process that talks to ``base_url``
     (no ``/v1``: Claude Code adds ``/v1/messages`` itself).
 
     With no ``model`` Claude Code keeps asking for Claude ids, which the endpoint
     serves with a free model (a tool-capable one when the call carries tools, a
-    fast one for Haiku). Naming a model pins every tier to it.
+    fast one for Haiku). Naming a model pins every tier to it. The provider
+    keys are left out unless ``pass_keys`` (see ``_launch.without_keys``).
     """
+    environ = without_keys(environ, pass_keys=pass_keys)
     env = {k: v for k, v in environ.items() if k not in _REMOVED + _MODEL_VARS + _FAST_VARS}
     env["ANTHROPIC_BASE_URL"] = base_url
     env["ANTHROPIC_AUTH_TOKEN"] = token  # takes precedence over a saved claude.ai login
@@ -95,9 +97,11 @@ def run_claude(
     port: int = 0,
     log_file: Optional[str] = None,
     executable: Optional[str] = None,
+    pass_keys: Optional[bool] = None,
     **client_kw: Any,
 ) -> int:
-    """Run Claude Code against a private freelm endpoint; returns its exit code."""
+    """Run Claude Code against a private freelm endpoint; returns its exit code.
+    ``pass_keys`` None reads FREELM_PASS_KEYS."""
     from .config import providers_from_env
 
     exe = find_executable("claude", executable, "FREELM_CLAUDE_BIN")
@@ -110,7 +114,10 @@ def run_claude(
         return 2
     provs = list(providers) if providers is not None else providers_from_env()
 
-    def start(base: str, token: str) -> Any:
-        return command, claude_env(os.environ, base, token, model=model, fast_model=fast_model)
+    keep = pass_keys_default() if pass_keys is None else pass_keys
 
-    return run_child(start, provs, what="Claude Code", port=port, log_file=log_file, **client_kw)
+    def start(base: str, token: str) -> Any:
+        return command, claude_env(os.environ, base, token, model=model, fast_model=fast_model, pass_keys=keep)
+
+    return run_child(start, provs, what="Claude Code", port=port, log_file=log_file,
+                     note=keys_note(os.environ, pass_keys=keep), **client_kw)

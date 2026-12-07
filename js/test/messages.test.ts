@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ac from "../src/anthropic.js";
 import { claudeCommand, claudeEnv, runClaude, stripSeparator } from "../src/claude.js";
 import { main } from "../src/cli.js";
+import { codexEnv } from "../src/codex.js";
+import { keysNote, passKeysDefault, secretVars, withoutKeys } from "../src/launch.js";
 import { PROVIDER_ENV } from "../src/config.js";
 import {
   AuthError,
@@ -653,7 +655,7 @@ fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages?beta=true", {
 })
   .then((r) => r.json())
   .then((reply) => {
-    fs.writeFileSync(process.env.FAKE_CLAUDE_OUT, "REPLY " + reply.content[0].text + " KEY " + (process.env.ANTHROPIC_API_KEY ?? "none"));
+    fs.writeFileSync(process.env.FAKE_CLAUDE_OUT, "REPLY " + reply.content[0].text + " KEY " + (process.env.ANTHROPIC_API_KEY ?? "none") + " GROQ " + (process.env.GROQ_API_KEY ?? "none"));
     process.exit(7);
   })
   .catch((e) => {
@@ -703,6 +705,54 @@ describe("freelm claude", () => {
     expect("ANTHROPIC_MODEL" in fastOnly).toBe(false);
   });
 
+  it("the provider keys stay with freelm", () => {
+    const parent = {
+      PATH: "/bin",
+      GEMINI_API_KEY: "g",
+      FREELM_GROQ_KEYS: "a,b",
+      CO_API_KEY: "c",
+      FREELM_SERVER_KEY: "s",
+      CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
+      OPENAI_API_KEY: "sk-own",
+      UNSET: undefined,
+    };
+    const kept = { PATH: "/bin", CLOUDFLARE_ACCOUNT_ID: "0".repeat(32), OPENAI_API_KEY: "sk-own" };
+    expect(withoutKeys(parent)).toEqual(kept);
+    expect(parent.GEMINI_API_KEY).toBe("g");
+    expect(withoutKeys(parent, true)).toEqual({ ...kept, GEMINI_API_KEY: "g", FREELM_GROQ_KEYS: "a,b", CO_API_KEY: "c", FREELM_SERVER_KEY: "s" });
+    for (const name of ["OPENROUTER_API_KEY", "NVIDIA_API_KEY", "ZAI_API_KEY", "REQUESTY_API_KEY", "KILO_API_KEY", "CLOUDFLARE_API_TOKEN"]) {
+      expect(secretVars()).toContain(name);
+    }
+    const env = claudeEnv(parent, "http://x", "t");
+    expect("GEMINI_API_KEY" in env || "FREELM_SERVER_KEY" in env).toBe(false);
+    expect(env.OPENAI_API_KEY).toBe("sk-own");
+    expect(claudeEnv(parent, "http://x", "t", { passKeys: true }).GEMINI_API_KEY).toBe("g");
+    expect("CO_API_KEY" in codexEnv(parent, "t")).toBe(false);
+    expect(codexEnv(parent, "t", { passKeys: true }).CO_API_KEY).toBe("c");
+    expect(keysNote(parent)).toBe(
+      "; kept out of its environment (--pass-keys hands them on): CO_API_KEY, FREELM_GROQ_KEYS, FREELM_SERVER_KEY, GEMINI_API_KEY",
+    );
+    // a blank variable (a copied .env.example) is removed too, and not announced
+    expect(withoutKeys({ GROQ_API_KEY: "" })).toEqual({});
+    expect(keysNote({ GROQ_API_KEY: "", PATH: "/bin" })).toBe("");
+    // Windows variable names are case-insensitive
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      expect(withoutKeys({ groq_api_key: "x", Path: "p" })).toEqual({ Path: "p" });
+      expect(keysNote({ groq_api_key: "x" })).toContain(": groq_api_key");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    expect(withoutKeys({ groq_api_key: "x" })).toEqual({ groq_api_key: "x" }); // elsewhere it is another variable
+    expect(keysNote(parent, true)).toBe("");
+    expect(keysNote({ PATH: "/bin" })).toBe("");
+    delete process.env.FREELM_PASS_KEYS;
+    expect(passKeysDefault()).toBe(false);
+    process.env.FREELM_PASS_KEYS = "Yes";
+    expect(passKeysDefault()).toBe(true);
+  });
+
   // the stand-in for `claude` is a shebang script
   it.skipIf(process.platform === "win32")(
     "runClaude serves the child and returns its exit code",
@@ -714,6 +764,8 @@ describe("freelm claude", () => {
       chmodSync(fake, 0o755);
       process.env.FAKE_CLAUDE_OUT = join(dir, "reply.txt");
       process.env.ANTHROPIC_API_KEY = "sk-ant-real";
+      process.env.GROQ_API_KEY = "gsk-mine";
+      delete process.env.FREELM_PASS_KEYS;
       const log = join(dir, "requests.log");
       const err = captureStderr();
       const sigint = process.listenerCount("SIGINT");
@@ -722,9 +774,20 @@ describe("freelm claude", () => {
         executable: fake,
         logFile: log,
       });
-      expect(readFileSync(process.env.FAKE_CLAUDE_OUT, "utf-8")).toContain("REPLY pong KEY none");
+      // the provider key stayed with freelm
+      expect(readFileSync(process.env.FAKE_CLAUDE_OUT, "utf-8")).toContain("REPLY pong KEY none GROQ none");
       expect(code).toBe(7);
       expect(err.join("")).toContain("Claude Code on free models (openrouter) via http://127.0.0.1:");
+      expect(err.join("")).toContain("kept out of its environment (--pass-keys hands them on)");
+      err.length = 0;
+      const again = await runClaude(["-p", "hello there"], {
+        providers: [new OpenRouter("k", { discover: false })],
+        executable: fake,
+        passKeys: true,
+      });
+      expect(again).toBe(7);
+      expect(readFileSync(process.env.FAKE_CLAUDE_OUT, "utf-8")).toContain("KEY none GROQ gsk-mine");
+      expect(err.join("")).not.toContain("kept out");
       expect(calls[calls.length - 1].body.messages.at(-1).content).toBe("-p hello there");
       expect(readFileSync(log, "utf-8")).toContain("POST /v1/messages 200");
       expect(process.listenerCount("SIGINT")).toBe(sigint); // Ctrl+C goes back to freelm once the child is gone
@@ -814,6 +877,7 @@ describe("freelm claude", () => {
       expect(seen.args).toEqual(["-p", "hi", "--port", "1"]);
       expect(seen.fastModel).toBe("fast");
       expect(await main(["claude", "--model"])).toBe(2);
+      expect(await main(["claude", "--pass-keys=1"])).toBe(2); // a flag takes no value, as in the Python CLI
       expect(await main(["health", "--bogus"])).toBe(2);
     } finally {
       vi.mocked(runClaude).mockReset();
