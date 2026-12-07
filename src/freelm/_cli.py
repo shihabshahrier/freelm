@@ -81,6 +81,9 @@ def _build_parser() -> argparse.ArgumentParser:
     k.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
     k.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     k.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
+    k.add_argument("--pass-keys", action="store_true", default=None,
+                   help="let the tool see your provider keys (default: kept out of its environment; "
+                        "env FREELM_PASS_KEYS=1)")
 
     x = sub.add_parser("codex", allow_abbrev=False,
                        help="run the Codex CLI on free models (every other argument is passed to `codex`)")
@@ -89,6 +92,9 @@ def _build_parser() -> argparse.ArgumentParser:
     x.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
     x.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     x.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
+    x.add_argument("--pass-keys", action="store_true", default=None,
+                   help="let the tool see your provider keys (default: kept out of its environment; "
+                        "env FREELM_PASS_KEYS=1)")
     return p
 
 
@@ -301,6 +307,7 @@ def _cmd_claude(args: argparse.Namespace) -> int:
         fast_model=args.fast_model,
         port=args.port,
         log_file=args.log,
+        pass_keys=args.pass_keys,
         strategy=args.strategy,
     )
 
@@ -316,6 +323,7 @@ def _cmd_codex(args: argparse.Namespace) -> int:
         model=args.model,
         port=args.port,
         log_file=args.log,
+        pass_keys=args.pass_keys,
         strategy=args.strategy,
     )
 

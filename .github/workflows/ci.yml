@@ -31,6 +31,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Lint
-        run: ruff check src tests examples
+        run: ruff check src tests examples scripts
       - name: Test
         run: pytest -q
+
+  # Neither launcher had ever run on Windows, where `claude` and `codex` are
+  # npm .cmd shims: start both against stand-ins and check what reaches them.
+  windows-launchers:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install
+        run: pip install -e .
+      - name: freelm claude and freelm codex against .cmd stand-ins
+        run: python scripts/launcher_smoke.py python

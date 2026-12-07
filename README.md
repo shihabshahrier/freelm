@@ -21,6 +21,15 @@ discovers which models are free today. A library, not a server to babysit: your 
 provider — no relay, dashboard or admin port, one runtime dependency in Python and none in Node — and the CLI even
 works with **no keys at all**.
 
+**New: Claude Code and Codex CLI on free models.** `freelm claude` and `freelm codex` start the real tools against
+your free keys, with one command and nothing written to their config
+([Claude Code](#claude-code-on-free-models) · [Codex](#codex-cli-on-free-models)).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/demo.gif" alt="freelm claude: Claude Code writing a file, answered by free models" width="760">
+  <br><sub>A real run, recorded 2026-12-08: about 8 seconds and three requests, all answered by a free model.</sub>
+</p>
+
 ```bash
 pip install freelm          # Python >= 3.9   ·   npm install freelm  (Node >= 20, zero dependencies)
 ```
@@ -102,7 +111,9 @@ freelm claude -p "explain this repo"   # every other argument goes to `claude`
 
 `freelm claude` starts the router on a private local port with a one-time token and runs
 [Claude Code](https://claude.com/claude-code) pointed at it. The redirect is a few environment variables on that one
-process: nothing is written to Claude Code's settings, and your Claude login is left as it was. A call that carries
+process: nothing is written to Claude Code's settings, and your Claude login is left as it was. Your provider keys
+stay with freelm: they are taken out of Claude Code's environment, so a model that runs a command cannot print them
+(`--pass-keys` hands them on when your own scripts need one). A call that carries
 tools goes to a free model that can call tools, the small background calls (titles, summaries) go to a fast one, and
 failover works as everywhere else. `--model large` (or any alias or id) pins every call; `--log FILE` records which
 model served each request.
@@ -137,7 +148,8 @@ freelm codex exec "explain this repo"  # every other argument goes to `codex`
 `freelm codex` starts the router on a private local port with a one-time token and runs the
 [Codex CLI](https://developers.openai.com/codex/cli) with a model provider that points at it. The provider is a few
 `-c` overrides on that one command: nothing is written to `~/.codex/config.toml`, your ChatGPT login is left as it
-was, and the token travels in an environment variable, not in the arguments. Calls go to a free model that can call
+was, and the token travels in an environment variable, not in the arguments. Your provider keys are kept out of
+Codex's environment, as with `freelm claude` (`--pass-keys` hands them on). Calls go to a free model that can call
 tools, with failover as everywhere else. `--model large` (or any alias or id) pins every call; `--log FILE` records
 which model served each request.
 
@@ -309,8 +321,8 @@ to `True`: paid ids raise `ConfigError` instead of billing you), `cache_ttl`. `l
 freelm chat "explain failover in one line" --model chat:fast --stream
 freelm doctor [--json]          # live-check every key, with fixes
 freelm serve [--port 4000] [--api-key KEY] [--cors]
-freelm claude [--model MODEL] [--log FILE] [claude arguments...]   # Claude Code on free models
-freelm codex [--model MODEL] [--log FILE] [codex arguments...]     # the Codex CLI on free models
+freelm claude [--model MODEL] [--log FILE] [--pass-keys] [claude arguments...]   # Claude Code on free models
+freelm codex [--model MODEL] [--log FILE] [--pass-keys] [codex arguments...]     # the Codex CLI on free models
 freelm models --provider groq   # live model list
 freelm health                   # this process's key state
 ```

@@ -13,7 +13,7 @@
 import { DEFAULT_MAX_OUTPUT } from "./anthropic.js";
 import type { FreeLLMOptions } from "./client.js";
 import { providersFromEnv } from "./config.js";
-import { findExecutable, isWindows, launchPrefix, runChild } from "./launch.js";
+import { findExecutable, isWindows, keysNote, launchPrefix, passKeysDefault, runChild, withoutKeys } from "./launch.js";
 import { Provider } from "./providers/base.js";
 
 // the CLI and older imports take it from here
@@ -61,8 +61,13 @@ export function claudeEnv(
   environ: Record<string, string | undefined>,
   baseUrl: string,
   token: string,
-  { model = null, fastModel = null }: { model?: string | null; fastModel?: string | null } = {},
+  {
+    model = null,
+    fastModel = null,
+    passKeys = false,
+  }: { model?: string | null; fastModel?: string | null; passKeys?: boolean } = {},
 ): Record<string, string> {
+  environ = withoutKeys(environ, passKeys); // the provider keys stay with freelm, see launch.ts
   // Windows variable names are case-insensitive: `anthropic_api_key` counts too
   const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
   const drop = new Set([...REMOVED, ...MODEL_VARS, ...FAST_VARS, "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]);
@@ -104,11 +109,14 @@ export interface RunClaudeOptions extends FreeLLMOptions {
   logFile?: string | null;
   /** The `claude` binary (default: FREELM_CLAUDE_BIN, then PATH). */
   executable?: string | null;
+  /** Let Claude Code see the provider keys (default: FREELM_PASS_KEYS, else no). */
+  passKeys?: boolean | null;
 }
 
 /** Run Claude Code against a private freelm endpoint; resolves with its exit code. */
 export async function runClaude(claudeArgs: string[] = [], opts: RunClaudeOptions = {}): Promise<number> {
-  const { providers, model = null, fastModel = null, port = 0, logFile = null, executable = null, ...clientOpts } = opts;
+  const { providers, model = null, fastModel = null, port = 0, logFile = null, executable = null, passKeys = null, ...clientOpts } = opts;
+  const keep = passKeys ?? passKeysDefault();
   const exe = findExecutable("claude", executable, "FREELM_CLAUDE_BIN");
   if (!exe) {
     process.stderr.write(INSTALL_HINT + "\n");
@@ -120,8 +128,9 @@ export async function runClaude(claudeArgs: string[] = [], opts: RunClaudeOption
     return 2;
   }
   const provs = providers ?? providersFromEnv();
-  return runChild((base, token) => [argv, claudeEnv(process.env, base, token, { model, fastModel })], provs, {
+  return runChild((base, token) => [argv, claudeEnv(process.env, base, token, { model, fastModel, passKeys: keep })], provs, {
     ...clientOpts,
+    note: keysNote(process.env, keep),
     what: "Claude Code",
     port,
     logFile,

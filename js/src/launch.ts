@@ -3,6 +3,7 @@
  * code. Node built-ins are loaded at runtime (runtime.ts), like the server's. */
 import type { Server } from "node:http";
 import { FreeLLM, FreeLLMOptions } from "./client.js";
+import { PROVIDER_ENV } from "./config.js";
 import { ConfigError } from "./errors.js";
 import { Provider } from "./providers/base.js";
 import { builtin, env } from "./runtime.js";
@@ -10,6 +11,35 @@ import { createServer } from "./server.js";
 import { VERSION } from "./version.js";
 
 export const isWindows = () => (globalThis as any).process?.platform === "win32";
+
+export const PASS_KEYS_VAR = "FREELM_PASS_KEYS";
+
+/** Every variable a provider key is read from, and the server's own key. */
+export const secretVars = (): string[] => [...PROVIDER_ENV.flatMap((spec) => spec.keyVars), "FREELM_SERVER_KEY"];
+
+/** The environment the tool starts with. The provider keys stay with freelm:
+ * the tool reaches the models through the local endpoint and has no use for
+ * them, while a model that can run commands could print them, and a free tier
+ * may keep what it is sent. `passKeys` hands them on anyway, for a project
+ * whose own scripts need one. */
+export function withoutKeys(environ: Record<string, string | undefined>, passKeys = false): Record<string, string> {
+  // Windows variable names are case-insensitive: `groq_api_key` is the same variable
+  const norm = isWindows() ? (k: string) => k.toUpperCase() : (k: string) => k;
+  const hidden = new Set(passKeys ? [] : secretVars());
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(environ)) if (typeof v === "string" && !hidden.has(norm(k))) out[k] = v;
+  return out;
+}
+
+/** The banner's words about it; empty when nothing was held back. */
+export function keysNote(environ: Record<string, string | undefined>, passKeys = false): string {
+  const held = Object.keys(withoutKeys(environ, true)).length - Object.keys(withoutKeys(environ, passKeys)).length;
+  if (!held) return "";
+  return `; ${held} provider key variable${held === 1 ? "" : "s"} kept out of its environment (--pass-keys hands them on)`;
+}
+
+export const passKeysDefault = (): boolean =>
+  ["1", "true", "yes", "on"].includes((env(PASS_KEYS_VAR) || "").trim().toLowerCase());
 
 function isFile(file: string): boolean {
   try {
@@ -160,6 +190,8 @@ export interface RunChildOptions extends FreeLLMOptions {
   port?: number;
   /** Append one line per request here (the terminal belongs to the child). */
   logFile?: string | null;
+  /** Added to the banner line (what happened to the provider keys). */
+  note?: string;
 }
 
 /** Serve `providers` on a private local endpoint, run the command
@@ -170,7 +202,7 @@ export async function runChild(
   providers: Provider[],
   opts: RunChildOptions,
 ): Promise<number> {
-  const { what, port = 0, logFile = null, ...clientOpts } = opts;
+  const { what, port = 0, logFile = null, note = "", ...clientOpts } = opts;
   const fs = builtin("node:fs");
   const crypto = builtin("node:crypto");
   if (!fs || !crypto) throw new ConfigError(`freelm needs Node.js (node:fs, node:crypto) to start ${what}`);
@@ -187,7 +219,7 @@ export async function runChild(
     });
     const base = `http://127.0.0.1:${(srv.address() as any).port}`;
     const names = providers.map((p) => p.name).join(", ");
-    process.stderr.write(`freelm ${VERSION}: ${what} on free models (${names}) via ${base}\n`);
+    process.stderr.write(`freelm ${VERSION}: ${what} on free models (${names}) via ${base}${note}\n`);
     const [argv, childEnv] = start(base, token);
     return await spawnChild(argv, childEnv, what);
   } finally {

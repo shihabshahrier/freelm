@@ -41,9 +41,10 @@ usage:
   freelm serve [--host 127.0.0.1] [--port 4000] [--api-key <k>] [--cors] [--no-fallback] [--quiet]
                                 local OpenAI-compatible endpoint (/v1/chat/completions, /v1/models)
   freelm claude [--model <alias|id>] [--fast-model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
+               [--pass-keys]
                                 run Claude Code on free models (every other argument is passed to \`claude\`;
                                 after \`--\`, all of them are)
-  freelm codex [--model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
+  freelm codex [--model <alias|id>] [--port 0] [--strategy <s>] [--log <file>] [--pass-keys]
                                 run the Codex CLI on free models (every other argument is passed to \`codex\`;
                                 after \`--\`, all of them are)
   freelm --version
@@ -267,6 +268,7 @@ async function cmdServe(argv: string[]): Promise<number> {
 
 const CLAUDE_OPTIONS = new Set(["--model", "--fast-model", "--port", "--strategy", "--log"]);
 const CODEX_OPTIONS = new Set(["--model", "--port", "--strategy", "--log"]);
+const TOOL_FLAGS = new Set(["--pass-keys"]); // no value
 
 /** Split `freelm claude` / `freelm codex` arguments into freelm's options and
  * the tool's, as argparse's parse_known_args does in the Python CLI: a known
@@ -281,6 +283,10 @@ function toolArgs(argv: string[], known: Set<string>): { values: Record<string, 
     if (arg === "--") {
       rest.push(...argv.slice(i));
       break;
+    }
+    if (TOOL_FLAGS.has(arg)) {
+      values[arg.slice(2)] = "1";
+      continue;
     }
     const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const name = eq > 0 ? arg.slice(0, eq) : arg;
@@ -313,6 +319,7 @@ async function cmdClaude(argv: string[]): Promise<number> {
     fastModel: values["fast-model"] ?? (env("FREELM_CLAUDE_FAST_MODEL") || null),
     port,
     logFile: values.log ?? null,
+    passKeys: values["pass-keys"] ? true : null,
     strategy,
   });
 }
@@ -329,6 +336,7 @@ async function cmdCodex(argv: string[]): Promise<number> {
     model: values.model ?? (env("FREELM_CODEX_MODEL") || null),
     port,
     logFile: values.log ?? null,
+    passKeys: values["pass-keys"] ? true : null,
     strategy,
   });
 }

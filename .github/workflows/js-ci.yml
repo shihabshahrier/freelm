@@ -3,9 +3,9 @@ name: js CI
 on:
   push:
     branches: [main]
-    paths: ["js/**", ".github/workflows/js-ci.yml"]
+    paths: ["js/**", "scripts/launcher_smoke.py", ".github/workflows/js-ci.yml"]
   pull_request:
-    paths: ["js/**", ".github/workflows/js-ci.yml"]
+    paths: ["js/**", "scripts/launcher_smoke.py", ".github/workflows/js-ci.yml"]
 
 permissions:
   contents: read
@@ -34,3 +34,24 @@ jobs:
           node --input-type=module -e "import { FreeLLM, serve } from './dist/index.js'; import { OpenAI } from './dist/compat/openai.js'; if (!FreeLLM || !serve || !OpenAI) process.exit(1)"
           node -e "const a = require('./dist/index.cjs'); const c = require('./dist/compat/openai.cjs'); if (!a.FreeLLM || !c.OpenAI) process.exit(1)"
           node bin/freelm.mjs --version
+
+  # The Node CLI's launchers on Windows, against npm-style .cmd stand-ins.
+  windows-launchers:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: js
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: npm ci
+      - run: npm run build
+      - name: Install the Python package (the check script borrows one helper from it)
+        run: pip install -e ..
+      - name: freelm claude and freelm codex against .cmd stand-ins
+        run: python ../scripts/launcher_smoke.py node

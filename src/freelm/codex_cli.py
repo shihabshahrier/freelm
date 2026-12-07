@@ -18,7 +18,7 @@ import os
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from ._launch import find_executable, launch_prefix, run_child
+from ._launch import find_executable, keys_note, launch_prefix, pass_keys_default, run_child, without_keys
 
 INSTALL_HINT = (
     "Codex is not installed (no `codex` command on PATH). Install it with\n"
@@ -53,9 +53,10 @@ def codex_config(base_url: str, *, model: str = "auto", context_window: Optional
     return out
 
 
-def codex_env(environ: Mapping[str, str], token: str) -> Dict[str, str]:
-    """The environment for the Codex process: the user's own, plus the token."""
-    env = dict(environ)
+def codex_env(environ: Mapping[str, str], token: str, *, pass_keys: bool = False) -> Dict[str, str]:
+    """The environment for the Codex process: the user's own without the
+    provider keys (unless ``pass_keys``, see ``_launch.without_keys``), plus the token."""
+    env = without_keys(environ, pass_keys=pass_keys)
     env[TOKEN_VAR] = token
     return env
 
@@ -68,9 +69,11 @@ def run_codex(
     port: int = 0,
     log_file: Optional[str] = None,
     executable: Optional[str] = None,
+    pass_keys: Optional[bool] = None,
     **client_kw: Any,
 ) -> int:
-    """Run Codex against a private freelm endpoint; returns its exit code."""
+    """Run Codex against a private freelm endpoint; returns its exit code.
+    ``pass_keys`` None reads FREELM_PASS_KEYS."""
     from .config import providers_from_env
 
     exe = find_executable("codex", executable, "FREELM_CODEX_BIN")
@@ -84,7 +87,11 @@ def run_codex(
         return 2
     provs = list(providers) if providers is not None else providers_from_env()
 
-    def start(base: str, token: str) -> Any:
-        return [*prefix, *codex_config(base, model=model or "auto"), *codex_args], codex_env(os.environ, token)
+    keep = pass_keys_default() if pass_keys is None else pass_keys
 
-    return run_child(start, provs, what="Codex", port=port, log_file=log_file, **client_kw)
+    def start(base: str, token: str) -> Any:
+        return ([*prefix, *codex_config(base, model=model or "auto"), *codex_args],
+                codex_env(os.environ, token, pass_keys=keep))
+
+    return run_child(start, provs, what="Codex", port=port, log_file=log_file,
+                     note=keys_note(os.environ, pass_keys=keep), **client_kw)

@@ -10,9 +10,44 @@ import signal
 import subprocess
 import sys
 import threading
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._version import __version__
+
+PASS_KEYS_VAR = "FREELM_PASS_KEYS"
+
+
+def secret_vars() -> Tuple[str, ...]:
+    """Every variable a provider key is read from, and the server's own key."""
+    from .config import PROVIDER_ENV
+
+    return tuple(v for spec in PROVIDER_ENV for v in spec.key_vars) + ("FREELM_SERVER_KEY",)
+
+
+def without_keys(environ: Mapping[str, str], *, pass_keys: bool = False) -> Dict[str, str]:
+    """The environment the tool starts with. The provider keys stay with
+    freelm: the tool reaches the models through the local endpoint and has no
+    use for them, while a model that can run commands could print them, and a
+    free tier may keep what it is sent. ``pass_keys`` hands them on anyway,
+    for a project whose own scripts need one."""
+    if pass_keys:
+        return dict(environ)
+    hidden = set(secret_vars())
+    # Windows variable names are case-insensitive: `groq_api_key` is the same variable
+    return {k: v for k, v in environ.items() if (k.upper() if os.name == "nt" else k) not in hidden}
+
+
+def keys_note(environ: Mapping[str, str], *, pass_keys: bool = False) -> str:
+    """The banner's words about it; empty when nothing was held back."""
+    held = len(environ) - len(without_keys(environ, pass_keys=pass_keys))
+    if not held:
+        return ""
+    return (f"; {held} provider key variable{'' if held == 1 else 's'} kept out of its environment "
+            "(--pass-keys hands them on)")
+
+
+def pass_keys_default() -> bool:
+    return (os.getenv(PASS_KEYS_VAR) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def find_executable(name: str, explicit: Optional[str], env_var: str) -> Optional[str]:
@@ -102,6 +137,7 @@ def run_child(
     what: str,
     port: int = 0,
     log_file: Optional[str] = None,
+    note: str = "",
     **client_kw: Any,
 ) -> int:
     """Serve ``providers`` on a private local endpoint, run the command
@@ -121,7 +157,7 @@ def run_child(
         threading.Thread(target=srv.serve_forever, name="freelm-launch", daemon=True).start()
         base = f"http://127.0.0.1:{srv.server_address[1]}"
         names = ", ".join(p.name for p in providers)
-        print(f"freelm {__version__}: {what} on free models ({names}) via {base}", file=sys.stderr, flush=True)
+        print(f"freelm {__version__}: {what} on free models ({names}) via {base}{note}", file=sys.stderr, flush=True)
         command, env = start(base, token)
         proc = subprocess.Popen(command, env=env)
         handlers = forward_signals(proc)
