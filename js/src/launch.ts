@@ -101,7 +101,8 @@ export interface LaunchPrefixOptions {
  * prompt, say) is run or expanded, and no quoting rule covers all of it. So
  * the script npm's shim points at is started directly. */
 export function launchPrefix(exe: string, { packageName, binName, withArgs, windows = isWindows() }: LaunchPrefixOptions): string[] | null {
-  if (!windows || !/\.(cmd|bat)$/i.test(exe)) return [exe];
+  // Windows ignores dots and spaces at the end of a file name: "codex.cmd." is codex.cmd
+  if (!windows || !/\.(cmd|bat)[. ]*$/i.test(exe)) return [exe];
   const target = npmTarget(exe, packageName, binName);
   if (target) return target;
   return withArgs ? null : [exe];

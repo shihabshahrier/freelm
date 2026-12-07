@@ -20,7 +20,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ._types import ChatResponse
-from .anthropic_compat import _PING_EVERY, DEFAULT_MAX_OUTPUT, InvalidRequest, _tool_input, exhausted_kind
+from .anthropic_compat import _PING_EVERY, DEFAULT_MAX_OUTPUT, InvalidRequest, _loads, _tool_input, exhausted_kind
 from .errors import BadRequest, ConfigError, FreeLLMError, NoProvidersAvailable, ProviderError
 
 Event = Dict[str, Any]
@@ -342,8 +342,8 @@ def _whole(arguments: Any) -> bool:
     if isinstance(arguments, dict) or not isinstance(arguments, str) or not arguments.strip():
         return True
     try:
-        return isinstance(json.loads(arguments, strict=False), dict)
-    except ValueError:
+        return isinstance(_loads(arguments), dict)
+    except (ValueError, RecursionError):
         return False
 
 
@@ -410,7 +410,7 @@ def response_from_chat(resp: ChatResponse, body: Dict[str, Any], model: str, tab
         output.append(_message_item(msg.content))
     finish = choice.finish_reason if choice else None
     calls = []
-    for tc in (msg.tool_calls if msg is not None else None) or []:
+    for tc in msg.tool_calls if msg is not None and isinstance(msg.tool_calls, list) else []:
         fn = tc.get("function") if isinstance(tc, dict) else None
         if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"]:
             calls.append({"id": str(tc.get("id") or ""), "name": fn["name"], "arguments": fn.get("arguments")})

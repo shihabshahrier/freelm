@@ -183,7 +183,8 @@ export function toChatRequest(
   const declared: unknown[] = Array.isArray(body.tools) ? [...body.tools] : [];
   for (const it of items) {
     // tools Codex declares part-way through a conversation
-    if (isObject(it) && it.type === "additional_tools" && Array.isArray(it.tools)) declared.push(...it.tools);
+    // a loop, not push(...list): spreading a very long list overflows the call stack
+    if (isObject(it) && it.type === "additional_tools" && Array.isArray(it.tools)) for (const t of it.tools) declared.push(t);
   }
   const [tools, table] = chatTools(declared);
   const key = (name: string, namespace: string | null) => JSON.stringify([name, namespace]);
@@ -252,7 +253,7 @@ export function toChatRequest(
       call(it, JSON.stringify({ input: typeof it.input === "string" ? it.input : "" }));
     } else if (kind === "function_call_output" || kind === "custom_tool_call_output") {
       const [text, images] = toolOutput(it.output);
-      pictures.push(...images);
+      for (const image of images) pictures.push(image);
       messages.push({ role: "tool", tool_call_id: String(it.call_id || ""), content: text || "(no output)" });
     }
     // reasoning, item_reference, hosted tool calls: the other model's own, or nothing to resolve them with

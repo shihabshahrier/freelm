@@ -270,6 +270,17 @@ def _message_id() -> str:
     return "msg_" + secrets.token_hex(12)
 
 
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _loads(text: str) -> Any:
+    """``json.loads`` for what a model wrote as tool arguments: a raw newline or
+    tab inside a string is kept, and ``NaN`` / ``Infinity`` are refused (Python
+    would read them and then write them back out as JSON no client can parse)."""
+    return json.loads(text, strict=False, parse_constant=_no_constant)
+
+
 def _tool_input(arguments: Any) -> Dict[str, Any]:
     """Tool arguments as an object. A free model sometimes emits broken JSON;
     an empty object makes the client's own validation tell the model what is missing.
@@ -278,8 +289,8 @@ def _tool_input(arguments: Any) -> Dict[str, Any]:
     if isinstance(arguments, dict):
         return arguments
     try:
-        v = json.loads(arguments, strict=False) if isinstance(arguments, str) and arguments.strip() else {}
-    except ValueError:
+        v = _loads(arguments) if isinstance(arguments, str) and arguments.strip() else {}
+    except (ValueError, RecursionError):
         return {}
     return v if isinstance(v, dict) else {}
 
@@ -297,7 +308,7 @@ def message_from_response(resp: ChatResponse, model: str, *, input_estimate: int
     content: List[Dict[str, Any]] = []
     if msg is not None and isinstance(msg.content, str) and msg.content:
         content.append({"type": "text", "text": msg.content})
-    for tc in (msg.tool_calls if msg is not None else None) or []:
+    for tc in msg.tool_calls if msg is not None and isinstance(msg.tool_calls, list) else []:
         fn = tc.get("function") if isinstance(tc, dict) else None
         if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
             continue

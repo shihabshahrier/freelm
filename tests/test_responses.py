@@ -274,6 +274,23 @@ def test_free_text_and_multi_line_arguments_survive():
     assert item("apply_patch", '{"other": 1}')["input"] == ""
 
 
+def test_a_provider_reply_that_is_not_what_it_should_be():
+    table = rc.to_chat_request({"input": "x", "tools": [EXEC]})[2]
+
+    def arguments(text):
+        call = {"id": "c", "type": "function", "function": {"name": "exec_command", "arguments": text}}
+        out = rc.response_from_chat(_resp(None, [call], finish="tool_calls"), {"input": "x"}, "m", table)
+        return out["output"][0]["arguments"]
+
+    # tool_calls that is no list at all
+    assert [i["type"] for i in rc.response_from_chat(_resp("hi", 5), {"input": "x"}, "m", table)["output"]] == [
+        "message"]
+    # Python reads NaN and would write it back as JSON no client can parse
+    assert arguments('{"x": NaN, "y": Infinity}') == "{}"
+    # nested deeper than the parser goes
+    assert arguments('{"a": ' + "[" * 100000 + "]" * 100000 + "}") == "{}"
+
+
 def _chunk(delta=None, finish=None, usage=None):
     c = {"choices": [{"index": 0, "delta": delta or {}, "finish_reason": finish}]}
     if usage:
@@ -497,6 +514,33 @@ def test_responses_errors_speak_openai(server):
 
 
 @respx.mock
+def test_a_fault_in_translation_is_an_error_the_client_can_read(server, monkeypatch):
+    sse = ('data: {"choices":[{"index":0,"delta":{"content":"par"}}]}\n\n'
+           'data: {"choices":[{"index":0,"delta":{"content":"tial"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    respx.post(OR_URL).mock(side_effect=lambda request: httpx.Response(
+        200, text=sse) if json.loads(request.content).get("stream") else httpx.Response(200, json=ok_payload("pong")))
+    base = server([OpenRouter("k", discover=False)])
+
+    def boom(*a, **kw):
+        raise TypeError("unexpected shape")
+
+    monkeypatch.setattr(rc, "response_from_chat", boom)
+    status, _, text = _req(base + "/v1/responses", {"input": "hi"})
+    assert status == 500 and json.loads(text)["error"]["message"] == "internal error: TypeError"
+    monkeypatch.setattr(rc.ResponseStream, "feed", boom)
+    status, _, text = _req(base + "/v1/responses", {"input": "hi", "stream": True})
+    events = _events(text)
+    assert status == 200 and events[-1]["type"] == "response.failed"
+    assert events[-1]["response"]["error"]["message"] == "internal error: TypeError"
+    # JSON nested thousands of levels deep is a bad request, not a dropped connection
+    deep = urllib.request.Request(base + "/v1/responses", data=("[" * 200000).encode(),
+                                  headers={"Content-Type": "application/json"})
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(deep, timeout=10)
+    assert err.value.code == 400
+
+
+@respx.mock
 def test_responses_with_tools_go_to_a_tool_model(server):
     groq = respx.post(GROQ_URL).mock(return_value=httpx.Response(200, json=ok_payload("ok", model="tool-m")))
     base = server([Groq("k", discover=False)])
@@ -567,7 +611,7 @@ def test_run_codex_without_codex(tmp_path, monkeypatch, capsys):
     assert "Codex is not installed" in capsys.readouterr().err
 
 
-def test_windows_codex_shim_is_started_without_cmd(tmp_path):
+def test_windows_codex_shim_is_started_without_cmd(tmp_path, monkeypatch):
     shim = tmp_path / "codex.cmd"
     shim.write_text("@echo off")
     kw = dict(package="@openai/codex", bin_name="codex", windows=True)
@@ -581,6 +625,12 @@ def test_windows_codex_shim_is_started_without_cmd(tmp_path):
     assert launch_prefix(str(shim), with_args=True, **kw) == [str(tmp_path / "node.exe"),
                                                               str(pkg / "bin" / "codex.js")]
     assert launch_prefix(r"C:\\bin\\codex.exe", with_args=True, **kw) == [r"C:\\bin\\codex.exe"]
+    # Windows drops a trailing dot or space from a file name, so this is still a .cmd
+    assert launch_prefix(r"C:\\bin\\other.cmd. ", with_args=True, **kw) is None
+    # node itself may be a version manager's batch file: starting that brings cmd.exe back in
+    (tmp_path / "node.exe").unlink()
+    monkeypatch.setattr("freelm._launch.shutil.which", lambda name: r"C:\\nvm\\node.cmd")
+    assert launch_prefix(str(shim), with_args=True, **kw) is None
 
 
 def test_cli_passes_unknown_arguments_to_codex(monkeypatch):

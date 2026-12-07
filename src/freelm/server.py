@@ -375,7 +375,7 @@ class _Handler(BaseHTTPRequestHandler):
         except _BodyError as e:
             self._fail(e.status, str(e), close=not e.drained)
             return
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # RecursionError: JSON nested thousands of levels deep
             self._fail(400, f"invalid JSON body: {e}")
             return
         if path in _COUNT_PATHS:
@@ -495,13 +495,13 @@ class _Handler(BaseHTTPRequestHandler):
         if not body.get("stream"):
             try:
                 resp = self.server.bridge.run(llm.chat(messages, model=model, **kw))
+                out = _ac.message_from_response(resp, asked, input_estimate=estimate)
             except Exception as e:  # noqa: BLE001 - mapped to an HTTP error
                 status, err = _ac.error_for(e)
                 self._send_json(status, err)
                 self._log(status, None, t0, e)
                 return
-            self._send_json(200, _ac.message_from_response(resp, asked, input_estimate=estimate),
-                            {"X-FreeLLM-Provider": resp.provider or "", "X-FreeLLM-Model": resp.model or ""})
+            self._send_json(200, out, {"X-FreeLLM-Provider": resp.provider or "", "X-FreeLLM-Model": resp.model or ""})
             self._log(200, f"{resp.provider}/{resp.model}", t0)
             return
 
@@ -523,15 +523,20 @@ class _Handler(BaseHTTPRequestHandler):
 
             emit(events.start())
             item = first
-            while item is not _DONE:
-                if isinstance(item, BaseException):
-                    emit(events.fail(item))
-                    break
-                served = served or item.get("model")
-                emit(events.feed(item))
-                item = q.get()
-            else:
-                emit(events.finish())
+            try:
+                while item is not _DONE:
+                    if isinstance(item, BaseException):
+                        emit(events.fail(item))
+                        break
+                    served = served or item.get("model")
+                    emit(events.feed(item))
+                    item = q.get()
+                else:
+                    emit(events.finish())
+            except OSError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a fault in translation ends the stream with an error, not silence
+                emit(events.fail(e))
             end()
             self._log(200, f"stream/{served}", t0)
         except OSError:
@@ -556,13 +561,13 @@ class _Handler(BaseHTTPRequestHandler):
         if not body.get("stream"):
             try:
                 resp = self.server.bridge.run(llm.chat(messages, model=model, **kw))
+                out = _rc.response_from_chat(resp, body, asked, table, input_estimate=estimate)
             except Exception as e:  # noqa: BLE001 - mapped to an HTTP error
                 status, err = _rc.error_for(e)
                 self._send_json(status, err)
                 self._log(status, None, t0, e)
                 return
-            self._send_json(200, _rc.response_from_chat(resp, body, asked, table, input_estimate=estimate),
-                            {"X-FreeLLM-Provider": resp.provider or "", "X-FreeLLM-Model": resp.model or ""})
+            self._send_json(200, out, {"X-FreeLLM-Provider": resp.provider or "", "X-FreeLLM-Model": resp.model or ""})
             self._log(200, f"{resp.provider}/{resp.model}", t0)
             return
 
@@ -584,15 +589,20 @@ class _Handler(BaseHTTPRequestHandler):
 
             emit(events.start())
             item = first
-            while item is not _DONE:
-                if isinstance(item, BaseException):
-                    emit(events.fail(item))
-                    break
-                served = served or item.get("model")
-                emit(events.feed(item))
-                item = q.get()
-            else:
-                emit(events.finish())
+            try:
+                while item is not _DONE:
+                    if isinstance(item, BaseException):
+                        emit(events.fail(item))
+                        break
+                    served = served or item.get("model")
+                    emit(events.feed(item))
+                    item = q.get()
+                else:
+                    emit(events.finish())
+            except OSError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a fault in translation ends the stream with an error, not silence
+                emit(events.fail(e))
             end()
             self._log(200, f"stream/{served}", t0)
         except OSError:

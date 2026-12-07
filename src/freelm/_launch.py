@@ -49,7 +49,9 @@ def npm_target(shim: str, package: str, bin_name: str) -> Optional[List[str]]:
     if target.lower().endswith((".js", ".mjs", ".cjs")):
         beside = os.path.join(here, "node.exe")
         node = beside if os.path.isfile(beside) else shutil.which("node")
-        return [node, target] if node else None
+        if not node or node.lower().endswith((".cmd", ".bat")):
+            return None  # a version manager's node.cmd would bring cmd.exe back in
+        return [node, target]
     return None
 
 
@@ -62,7 +64,8 @@ def launch_prefix(exe: str, *, package: str, bin_name: str, with_args: bool,
     argument (a prompt, say) is run or expanded, and no quoting rule covers
     all of it. So the script npm's shim points at is started directly."""
     windows = os.name == "nt" if windows is None else windows
-    if not windows or not exe.lower().endswith((".cmd", ".bat")):
+    # Windows ignores dots and spaces at the end of a file name: "codex.cmd." is codex.cmd
+    if not windows or not exe.rstrip(". ").lower().endswith((".cmd", ".bat")):
         return [exe]
     target = npm_target(exe, package, bin_name)
     if target:

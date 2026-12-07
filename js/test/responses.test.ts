@@ -760,6 +760,8 @@ describe("freelm codex", () => {
     writeFileSync(join(dir, "node.exe"), "");
     expect(launchPrefix(shim, { ...kw, withArgs: true })).toEqual([join(dir, "node.exe"), join(pkg, "bin", "codex.js")]);
     expect(launchPrefix("C:\\bin\\codex.exe", { ...kw, withArgs: true })).toEqual(["C:\\bin\\codex.exe"]);
+    // Windows drops a trailing dot or space from a file name, so this is still a .cmd
+    expect(launchPrefix("C:\\bin\\other.cmd. ", { ...kw, withArgs: true })).toBeNull();
   });
 
   it("the CLI passes unknown arguments to codex", async () => {
@@ -785,5 +787,21 @@ describe("freelm codex", () => {
     } finally {
       vi.mocked(runCodex).mockReset();
     }
+  });
+});
+
+describe("replies and requests that are not what they should be", () => {
+  it("skips what is no tool call and refuses NaN in arguments", () => {
+    const table = rc.toChatRequest({ input: "x", tools: [EXEC] })[2];
+    const args = (text: string) =>
+      rc.responseFromChat(resp(null, [{ id: "c", type: "function", function: { name: "exec_command", arguments: text } }], "tool_calls"), { input: "x" }, "m", table)
+        .output[0].arguments;
+    expect(rc.responseFromChat(resp("hi", 5 as any), { input: "x" }, "m", table).output.map((i: any) => i.type)).toEqual(["message"]);
+    expect(args('{"x": NaN, "y": Infinity}')).toBe("{}");
+  });
+
+  it("takes a very long tool list without overflowing the stack", () => {
+    const body = { input: [{ role: "user", content: "x" }, { type: "additional_tools", tools: new Array(300000).fill(0) }] };
+    expect(rc.toChatRequest(body)[0]).toEqual([{ role: "user", content: "x" }]);
   });
 });
