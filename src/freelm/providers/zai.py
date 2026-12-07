@@ -25,9 +25,11 @@ class ZAI(Provider):
     # No published RPM: the free models are concurrency-limited (checked 2026-10).
     TIERS: Dict[str, Dict[str, Any]] = {"free": {"rpm": 10, "rpd": None}}
 
+    # glm-4.5-flash leads: on 2026-12-07 it answered every check, while 4.7-flash
+    # and 4.6v-flash returned 429 code 1305 ("temporarily overloaded") each time.
     DEFAULT_MODELS = [
-        ModelSpec("glm-4.7-flash", ("chat", "tools", "reasoning"), ctx=200000),
         ModelSpec("glm-4.5-flash", ("chat", "fast", "tools"), ctx=128000),
+        ModelSpec("glm-4.7-flash", ("chat", "tools", "reasoning"), ctx=200000),
         ModelSpec("glm-4.6v-flash", ("chat", "vision", "tools"), ctx=128000),
     ]
 

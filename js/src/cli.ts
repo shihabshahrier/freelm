@@ -163,7 +163,8 @@ async function cmdDoctor(argv: string[]): Promise<number> {
   const { values } = parseArgs({ args: argv, options: { json: { type: "boolean", default: false }, timeout: { type: "string", default: "30" } } });
   const timeout = Number(values.timeout) || 30;
   const configured = PROVIDER_ENV.map((spec) => [spec, envKeys(spec)] as const);
-  const missing = configured.filter(([, k]) => !k.length).map(([s]) => s);
+  // paid-only providers (Cerebras, Mistral) are checked when a key is set, never suggested
+  const missing = configured.filter(([s, k]) => !k.length && s.free !== false).map(([s]) => s);
   const haveKeys = configured.some(([, k]) => k.length);
   const checkKeyless = keylessMode(keyless()) !== "never";
   const missingJson = missing.map((s) => ({ provider: s.name, env: s.keyVars[0], signup: s.signupUrl }));

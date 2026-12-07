@@ -242,17 +242,17 @@ def test_zai_429_benches_only_that_model():
 
     def reply(req):
         model = json.loads(req.content)["model"]
-        if model == "glm-4.7-flash":
+        if model == "glm-4.5-flash":  # the first model tried
             return httpx.Response(429, json={"error": {"code": "1302", "message": "Rate limit reached for requests"}})
         return httpx.Response(200, json=ok_payload("ok", model=model))
 
     route = respx.post(ZAI_CHAT).mock(side_effect=reply)
     p = ZAI("zk")
     with FreeLLM([p]) as llm:
-        assert llm.chat("a").model == "glm-4.5-flash"
-        assert llm.chat("b").model == "glm-4.5-flash"  # the benched model isn't retried
+        assert llm.chat("a").model == "glm-4.7-flash"
+        assert llm.chat("b").model == "glm-4.7-flash"  # the benched model isn't retried
     assert [json.loads(c.request.content)["model"] for c in route.calls] == [
-        "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-flash"]
+        "glm-4.5-flash", "glm-4.7-flash", "glm-4.7-flash"]
     assert p.keys[0].cooldown_until == 0.0  # the key itself stays hot
 
 
@@ -284,3 +284,86 @@ def test_gemini_daily_quota_rests_the_model_despite_a_short_retry_delay():
     assert isinstance(classify(400, None, '{"error": {"code": 400, "message": "Invalid Auth key."}}', "google"), AuthError)
     assert isinstance(classify(401, None, '{"error":{"status":"UNAUTHENTICATED","details":[{"reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}]}}', "google"), AuthError)
 
+
+def test_requesty_is_free_only():
+    from freelm import ConfigError, Requesty
+
+    p = Requesty("rk")
+    assert p.url == "https://router.requesty.ai/v1/chat/completions"
+    assert p.headers("rk")["Authorization"] == "Bearer rk"
+    assert p.discover is True and p.discover_free_only is True and p.free_only is True
+    assert p.resolve_models("chat:tools")[0] == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert p.resolve_models("vision") == ["google/gemma-4-31b-it"]
+    with pytest.raises(ConfigError, match="not a free model"):
+        p.resolve_models("openai/gpt-5")  # in the same catalog, billed
+    assert Requesty("rk", tier="credit").rpd == 1000
+
+
+def test_from_env_picks_up_requesty(monkeypatch):
+    for v in (*ALL_ENV_VARS, "FREELM_KEYLESS"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("REQUESTY_API_KEY", "rk")
+    assert [p.name for p in providers_from_env()] == ["requesty"]
+
+
+def test_paid_only_providers_are_never_suggested(monkeypatch):
+    from freelm import ConfigError
+
+    by_name = {s.name: s for s in PROVIDER_ENV}
+    assert [n for n, s in by_name.items() if not s.free] == ["cerebras", "mistral"]
+    for v in (*ALL_ENV_VARS, "FREELM_KEYLESS"):
+        monkeypatch.delenv(v, raising=False)
+    with pytest.raises(ConfigError) as e:
+        providers_from_env()
+    assert "GROQ_API_KEY" in str(e.value) and "REQUESTY_API_KEY" in str(e.value)
+    assert "MISTRAL_API_KEY" not in str(e.value) and "CEREBRAS_API_KEY" not in str(e.value)
+    monkeypatch.setenv("MISTRAL_API_KEY", "mk")  # a key you already have is still used
+    assert [p.name for p in providers_from_env()] == ["mistral"]
+
+
+def test_builtin_lists_lead_with_models_that_answered_on_2026_12_07():
+    from freelm import NIM, ZAI, CloudflareWorkersAI, GoogleAIStudio, Kilo, OpenRouter
+
+    assert GoogleAIStudio("k").resolve_models("chat:large")[0] == "gemini-3.6-flash"
+    assert "gemini-3.7-flash" not in [m.id for m in GoogleAIStudio.DEFAULT_MODELS]
+    assert NIM("k").resolve_models("auto")[0] == "nvidia/nemotron-3.5-bolt-e4b"
+    assert ZAI("k").resolve_models("auto")[0] == "glm-4.5-flash"
+    gone = {"nvidia/nemotron-3-super-120b-a12b", "deepseek-ai/deepseek-v4.1-flash", "moonshotai/kimi-k2.6",
+            "openai/gpt-oss-20b", "@cf/meta/llama-3.1-8b-instruct-fp8", "poolside/laguna-s-2.1:free",
+            "nvidia/nemotron-3-super-120b-a12b:free", "thinkingmachines/inkling-small:free"}
+    for cls in (NIM, CloudflareWorkersAI, OpenRouter, Kilo):
+        assert not gone & {m.id for m in cls.DEFAULT_MODELS}, cls.__name__
+
+
+# Groq's two bodies for a tool call the model got wrong, as received on 2026-12-07
+GROQ_TOOL_400S = [
+    '{"error":{"message":"Failed to call a function. Please adjust your prompt. See \'failed_generation\' for more '
+    'details.","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"<tool>"}}',
+    '{"error":{"message":"tool call validation failed: parameters for tool get_weather did not match schema",'
+    '"type":"invalid_request_error"}}',
+]
+
+
+def test_a_broken_tool_call_is_the_models_failure_not_a_bad_request():
+    from freelm.errors import ModelNotFound, classify
+
+    for body in GROQ_TOOL_400S:
+        err = classify(400, None, body, "groq")
+        assert isinstance(err, ModelNotFound) and err.gone is False  # next model; the model stays in rotation
+
+
+@respx.mock
+def test_groq_alone_moves_to_its_next_model_when_one_writes_a_broken_tool_call():
+    from freelm import FreeLLM
+
+    def reply(req):
+        model = json.loads(req.content)["model"]
+        if model == "qwen/qwen3.8-27b":
+            return httpx.Response(400, text=GROQ_TOOL_400S[0])
+        return httpx.Response(200, json=ok_payload("ok", model=model))
+
+    route = respx.post("https://api.groq.com/openai/v1/chat/completions").mock(side_effect=reply)
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}]
+    with FreeLLM([Groq("gk", discover=False)]) as llm:  # before 0.5.3 this raised BadRequest
+        assert llm.chat("weather?", model="chat:tools", tools=tools).model == "openai/gpt-oss-120b"
+    assert [json.loads(c.request.content)["model"] for c in route.calls] == ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]

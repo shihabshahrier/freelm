@@ -5,8 +5,8 @@
 [![CI](https://github.com/shihabshahrier/freelm/actions/workflows/ci.yml/badge.svg)](https://github.com/shihabshahrier/freelm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/shihabshahrier/freelm/blob/main/LICENSE)
 
-**freelm turns the free tiers of Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, Z.ai, Cohere, Mistral,
-NVIDIA NIM and Kilo into one OpenAI-compatible LLM — in your Python or TypeScript code, or as a local `/v1` endpoint for any tool.**
+**freelm turns the free tiers of Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, NVIDIA NIM, Z.ai,
+Cohere, Requesty and Kilo into one OpenAI-compatible LLM — in your Python or TypeScript code, or as a local `/v1` endpoint for any tool.**
 A free-only, lightweight alternative to LiteLLM or an OpenRouter account: it rotates your keys, falls back across
 providers on rate limits, outages and retired models, races a slow provider against the next one (a hung provider
 costs ~6 s, not a 60 s failure — [measured](https://github.com/shihabshahrier/freelm/tree/main/benchmarks)), and
@@ -145,24 +145,25 @@ See the
 | Google AI Studio (Gemini) | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | Most generous free tier; per-model limits. Pro models have no free quota. |
 | Groq | [console.groq.com/keys](https://console.groq.com/keys) | `GROQ_API_KEY` | Very fast; per model 30 req/min, 1K req/day. Not xAI's "Grok" (that one is paid). |
 | OpenRouter | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `:free` models + the `openrouter/free` router only (guarded); 20 req/min, 50 req/day (1000/day after $10 of lifetime credit). |
-| Cloudflare Workers AI (beta) | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10,000 Neurons/day free on every account (a few hundred chats); Llama 4 Scout, gpt-oss, Qwen 3.8, Gemma 4, GLM-4.7-Flash. Token needs Workers AI permission. |
-| Z.ai (GLM) (beta) | [z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are free; other GLM models are paid, so they're blocked (guarded). |
-| Cohere (beta) | [dashboard.cohere.com](https://dashboard.cohere.com/api-keys) | `COHERE_API_KEY` | Command A / A+ on a free **trial** key: 20 req/min per model, 1,000 calls/month, non-commercial use. |
+| Cloudflare Workers AI | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10,000 Neurons/day free on every account (a few hundred chats); Llama 4 Scout, gpt-oss, Qwen 3.8, Gemma 4, GLM-4.7-Flash. Token needs Workers AI permission. |
+| Z.ai (GLM) | [z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are free; other GLM models are paid, so they're blocked (guarded). |
+| Cohere | [dashboard.cohere.com](https://dashboard.cohere.com/api-keys) | `COHERE_API_KEY` | Command A / A+ on a free **trial** key: 20 req/min per model, 1,000 calls/month, non-commercial use. |
+| Requesty | [app.requesty.ai](https://app.requesty.ai) | `REQUESTY_API_KEY` | Zero-priced models only (guarded): four on 2026-12-07, Gemma 4 31B and three Nemotron models, all with tool calling. A new account gets 200 req/day and 20 req/min across them. The catalog flags which routes train on prompts. |
+| NVIDIA NIM | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) | `NVIDIA_API_KEY` | Free with an NVIDIA developer account, for prototyping and testing. Models are retired often; freelm's list was rebuilt on 2026-12-07. |
 | Kilo Gateway | [app.kilo.ai](https://app.kilo.ai) (optional) | `KILO_API_KEY` | Free routes (`:free`, `kilo-auto/free`) work **without a key** (~200 req/hour per IP); a free account lifts that. Free-only guard on. |
 | OVHcloud AI Endpoints | none — anonymous | — | Keyless, 2 req/min per IP per model; last-resort fallback. (An OVH key is pay-as-you-go, so freelm doesn't use one.) |
 | Cerebras | [cloud.cerebras.ai](https://cloud.cerebras.ai) | `CEREBRAS_API_KEY` | ⚠️ No longer permanently free (trial credits, card required) — supported if you already have a key. |
-| Mistral | [console.mistral.ai](https://console.mistral.ai/api-keys) | `MISTRAL_API_KEY` | "Experiment" plan; low requests/minute. |
-| NVIDIA NIM | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) | `NVIDIA_API_KEY` | Free against build credits. |
+| Mistral | [console.mistral.ai](https://console.mistral.ai/api-keys) | `MISTRAL_API_KEY` | ⚠️ No longer free: the free plan stopped covering the API (HTTP 402 "You need a subscription", checked 2026-12-07) — supported if your account pays. |
 
-*Beta* = added in 0.5.0 and not yet verified with live keys — `freelm doctor` tells you if yours works.
+Every provider above except Cerebras was checked with a live key on 2026-12-07 — `freelm doctor` tells you if yours works today.
 Several keys per provider: comma-separate them or use `FREELM_<PROVIDER>_KEYS`. The library never uses the
 keyless endpoints unless asked — `FreeLLM.from_env(keyless=True)` (always, as last resorts), `keyless="auto"`
 (only when no keys are set — the CLI's default) or `FREELM_KEYLESS=1|auto|0`. Any other OpenAI-compatible endpoint
 works too: `Provider("key", name="myhost", base_url="https://.../v1", models=[ModelSpec("model-id", ("chat",))])`.
 
 Free tiers change constantly — models get retired, limits move, keys expire. freelm is built for that: it discovers
-models live (OpenRouter, Groq, Mistral, Kilo, OVHcloud, Cerebras), benches retired or overloaded models instead of retrying them,
-and `freelm doctor` tells you what works right now. The built-in fallback model lists were re-verified on 2026-10-09.
+models live (OpenRouter, Groq, Requesty, Mistral, Kilo, OVHcloud, Cerebras), benches retired or overloaded models instead of retrying them,
+and `freelm doctor` tells you what works right now. The built-in model lists were re-checked on 2026-12-07: every id sent a chat, a tool call where it claims tools and an image where it claims vision.
 
 ## How it stays up
 
@@ -227,10 +228,10 @@ freelm health                   # this process's key state
 
 ## When can freelm cost money?
 
-Free-only by default and by guard: OpenRouter, Kilo and Z.ai paid models are blocked unless you pass
-`free_only=False`; Google is free unless *you* pick `tier="tier1"` (billing enabled); NIM consumes free build credits
-and Cerebras trial credits (requests fail when they run out — nothing is billed through freelm); Groq and Mistral
-free accounts only have free models; OVHcloud is used anonymously only. Your account's plan decides the rest: Cohere
+Free-only by default and by guard: OpenRouter, Requesty, Kilo and Z.ai paid models are blocked unless you pass
+`free_only=False`; Google is free unless *you* pick `tier="tier1"` (billing enabled); NIM is free for developer accounts
+and Cerebras runs on trial credits (requests fail when they run out — nothing is billed through freelm); a free Groq
+account only has free models; Mistral is paid (a key works only on an account with a subscription, billed by Mistral); OVHcloud is used anonymously only. Your account's plan decides the rest: Cohere
 bills only production (non-trial) keys, and Cloudflare only on the Workers Paid plan (past the daily free Neurons —
 the Free plan just stops).
 
@@ -245,7 +246,7 @@ the **library** for your own code, with the server optional:
 | [freellmpool](https://github.com/0xzr/freellmpool) | Python library + proxy over free providers | freelm also ships a zero-dependency TypeScript package with the same behaviour (Node, Workers, browsers) |
 | [LiteLLM](https://github.com/BerriAI/litellm) | SDK + proxy for 100+ providers, paid and free | Better for paid production traffic. freelm is free-only, one dependency, with per-key quota state, free-model discovery and failover tuned to how free tiers break |
 | [any-llm](https://github.com/mozilla-ai/any-llm), [aisuite](https://github.com/andrewyng/aisuite), [llm](https://github.com/simonw/llm) | Unified interfaces across providers | They unify the API; freelm also pools keys, tracks free quotas and fails over when a free tier gives out |
-| [OpenRouter](https://openrouter.ai) | One hosted aggregator | One of freelm's pools — when its free models are throttled, freelm moves to Gemini, Groq, Cloudflare, Z.ai, Mistral or NIM directly |
+| [OpenRouter](https://openrouter.ai) | One hosted aggregator | One of freelm's pools — when its free models are throttled, freelm moves to Gemini, Groq, Cloudflare, Z.ai, Cohere or NIM directly |
 | [gpt4free](https://github.com/xtekky/gpt4free) | Reverse-engineered chat endpoints | freelm only uses providers' official free tiers with your own keys |
 | LangChain / LlamaIndex | Orchestration frameworks | Use freelm under them via `freelm serve` or the OpenAI-compatible shim |
 
@@ -259,7 +260,7 @@ freelm pools them behind one OpenAI-compatible call and fails over automatically
 ### Is there a free alternative to the OpenAI API?
 Yes. `freelm.compat.OpenAI` is a drop-in for the OpenAI SDK, and `freelm serve` exposes a local
 `/v1/chat/completions` endpoint, both backed by free tiers (Gemini, Groq, OpenRouter, Cloudflare Workers AI, Z.ai,
-Cohere, Mistral, NVIDIA NIM)
+Cohere, Requesty, NVIDIA NIM)
 with streaming, tool calling and automatic failover.
 
 ### How do I use free LLMs in OpenCode, OpenClaw, Hermes, Cline, Continue, Open WebUI or n8n?
@@ -281,6 +282,11 @@ Free model ids are retired constantly (NVIDIA retired its Llama 3.x endpoints on
 on 2026-08-16). freelm discovers current models live, benches retired ones on the first 404/410 and fails over, so
 your code keeps working; `freelm doctor` shows which keys and models work today.
 
+### Is the Mistral API still free?
+No. On 2026-12-07 a key from a free Mistral account answered every API request with HTTP 402 "You need a subscription
+to access this API". freelm still accepts a Mistral key for accounts that pay, but no longer counts Mistral as free
+capacity, and `freelm doctor` no longer suggests signing up for it.
+
 ### How fast is failover?
 An error (429, 5xx, bad key, retired model) fails over immediately — the cost is one extra round trip, usually well
 under a second. A provider that hangs or answers slowly is raced: after a few seconds the next provider starts in
@@ -295,7 +301,7 @@ the better tool for paid production traffic across 100+ providers, budgets and t
 with per-key quota and model state, free-model discovery and failover tuned to how free tiers break.
 
 ### Is there a free OpenRouter alternative?
-Use the free tiers at the source: Google AI Studio, Groq, Cloudflare Workers AI, Mistral, NVIDIA NIM, Z.ai and Cohere
+Use the free tiers at the source: Google AI Studio, Groq, Cloudflare Workers AI, NVIDIA NIM, Z.ai and Cohere
 all serve real models at no cost. freelm calls them directly with your own keys and keeps OpenRouter as one more pool,
 so when OpenRouter's free models are throttled the call moves on instead of failing.
 

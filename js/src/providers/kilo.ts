@@ -13,10 +13,10 @@ export class Kilo extends Provider {
   static keyless = true;
   // anonymous: ~200 requests/hour per IP -> pace to 3/min
   static tiers: Record<string, TierLimit> = { free: { rpm: 3, rpd: null } };
-  // Free routes answering keyless on 2026-10-09; discovery replaces the list.
+  // Free routes answering keyless on 2026-12-07; discovery replaces the list.
   static defaultModels: ModelSpec[] = [
-    modelSpec("poolside/laguna-s-2.1:free", ["chat", "tools"], 262144),
-    modelSpec("nvidia/nemotron-3-super-120b-a12b:free", ["chat", "large", "tools", "reasoning"], 262144),
+    modelSpec("nvidia/nemotron-3.5-super-vl:free", ["chat", "large", "tools", "vision", "reasoning"], 1000000),
+    modelSpec("nvidia/nemotron-3.5-lightning:free", ["chat", "fast", "tools", "reasoning"], 1000000),
     modelSpec("kilo-auto/free", ["chat", "tools", "reasoning"], 256000),
     modelSpec("openrouter/free", ["chat"], 200000),
   ];

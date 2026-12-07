@@ -12,3 +12,4 @@ export { ZAI } from "./zai.js";
 export { Cohere } from "./cohere.js";
 export { CloudflareWorkersAI } from "./cloudflare.js";
 export type { CloudflareOptions } from "./cloudflare.js";
+export { Requesty } from "./requesty.js";

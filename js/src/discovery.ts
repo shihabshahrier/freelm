@@ -16,6 +16,15 @@ const NON_CHAT = [
 const LARGE_HINTS = new Set(["ultra", "super", "large", "xl", "405b", "235b", "120b"]);
 const SMALL_HINTS = new Set(["mini", "nano", "small", "lite", "tiny", "xs", "edge"]);
 const REASONING_HINTS = ["gpt-oss", "deepseek-r1", "magistral", "qwq", "thinking", "-think", "reasoning"];
+/** Capabilities a catalog can be silent about (see inheritKnownCapabilities). */
+const CAPABILITY_TAGS = ["tools", "vision"];
+/** A catalog entry that accepts exactly `tools` and `tool_choice` is a
+ * constrained tool-call decoder (OpenRouter's scaledown/toolcall): it answers
+ * plain chat with HTTP 400 and never writes text, so it is not a chat model. */
+const isToolOnly = (params: string[]) => params.length > 0 && new Set(params).size === 2 && params.includes("tools") && params.includes("tool_choice");
+/** A model whose whole context is smaller than this cannot hold an ordinary chat
+ * (system prompt + a few turns), so `auto` tries it after everything else. */
+const MIN_CHAT_CTX = 8192;
 /** A catalog fetch must never eat the caller's whole request budget. */
 const DISCOVERY_TIMEOUT_MS = 10_000;
 
@@ -48,6 +57,13 @@ export function sizeTags(id: string): string[] {
 function isFree(mid: string, m: any, strict = false): boolean {
   if (mid.endsWith(":free")) return true;
   if (typeof m?.isFree === "boolean") return m.isFree;
+  if (m && typeof m === "object" && ("input_price" in m || "output_price" in m)) {
+    // Requesty: prices are top-level numbers (its "pricing" is a list of tiers)
+    return [m.input_price, m.output_price].every((v) => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) && n === 0;
+    });
+  }
   const pricing = m?.pricing;
   if (!pricing || typeof pricing !== "object" || !Object.keys(pricing).length) return !strict;
   // every listed price must be zero (image/audio/request fees included)
@@ -74,19 +90,21 @@ export function toSpecs(apiModels: any[], freeOnly: boolean): ModelSpec[] {
     if (outMod.length !== 1 || outMod[0] !== "text") continue; // audio/image/music generators aren't chat models
     // Mistral: {"capabilities": {"completion_chat": true, "function_calling": true, "vision": false}}
     const caps = m.capabilities && typeof m.capabilities === "object" ? m.capabilities : {};
-    if (caps.completion_chat === false) continue;
+    if (caps.completion_chat === false || m.supports_output_text === false) continue;
 
     const rawCtx = m.context_length || m.context_window || m.max_context_length || m.top_provider?.context_length || 0;
     const ctx = Math.trunc(Number(rawCtx)) || 0;
-    const params = (m.supported_parameters || []).map((p: any) => String(p).toLowerCase());
+    const params: string[] = (m.supported_parameters || []).map((p: any) => String(p).toLowerCase());
+    if (isToolOnly(params)) continue; // tool-call decoder, not a chat model
     const inMod: string[] = arch.input_modalities || [];
 
     const tags = ["chat", ...sizeTags(id)];
-    if (params.includes("tools") || params.includes("tool_choice") || caps.function_calling) tags.push("tools");
-    if (params.includes("reasoning") || params.includes("include_reasoning") || REASONING_HINTS.some((h) => low.includes(h))) {
+    // supports_* booleans are Requesty's
+    if (params.includes("tools") || params.includes("tool_choice") || caps.function_calling || m.supports_tool_calling) tags.push("tools");
+    if (params.includes("reasoning") || params.includes("include_reasoning") || m.supports_reasoning || REASONING_HINTS.some((h) => low.includes(h))) {
       tags.push("reasoning");
     }
-    if (inMod.includes("image") || params.includes("vision") || caps.vision) tags.push("vision");
+    if (inMod.includes("image") || params.includes("vision") || caps.vision || m.supports_vision) tags.push("vision");
 
     specs.push(modelSpec(id, [...new Set(tags)], ctx, isFree(id, m)));
   }
@@ -94,6 +112,8 @@ export function toSpecs(apiModels: any[], freeOnly: boolean): ModelSpec[] {
   // `auto` order: capable but fast/predictable. Giant (>150B) and reasoning models
   // rank after plain instruct models; then prefer large, then bigger context.
   specs.sort((a, b) => {
+    const ta = a.ctx > 0 && a.ctx < MIN_CHAT_CTX ? 1 : 0, tb = b.ctx > 0 && b.ctx < MIN_CHAT_CTX ? 1 : 0;
+    if (ta !== tb) return ta - tb; // tiny context -> last
     const ga = paramsB(a.id) > 150 ? 1 : 0, gb = paramsB(b.id) > 150 ? 1 : 0;
     if (ga !== gb) return ga - gb;
     const ra = a.tags.includes("reasoning") ? 1 : 0, rb = b.tags.includes("reasoning") ? 1 : 0;
@@ -110,8 +130,41 @@ function rawModels(payload: any): any[] {
   return Array.isArray(d) ? d : [];
 }
 
+function hasCapabilityMetadata(m: any): boolean {
+  const caps = m?.capabilities, arch = m?.architecture;
+  return (
+    (Array.isArray(m?.supported_parameters) && m.supported_parameters.length > 0) ||
+    (!!caps && typeof caps === "object" && Object.keys(caps).length > 0) ||
+    (Array.isArray(arch?.input_modalities) && arch.input_modalities.length > 0) ||
+    (!!m && typeof m === "object" && "supports_tool_calling" in m)
+  );
+}
+
+/** Some catalogs (Groq, Cerebras, OVHcloud, NIM) list a model with no word on
+ * tool calling or vision. Discovery used to replace the built-in entry with that
+ * bare one, so the model lost its `tools` tag and `chat:tools` skipped the whole
+ * provider. Where the catalog is silent, keep what the built-in list says about
+ * the same id. A catalog that does describe capabilities wins. */
+function inheritKnownCapabilities(provider: any, raw: any[], specs: ModelSpec[]): ModelSpec[] {
+  const defaults: ModelSpec[] = provider?.constructor?.defaultModels ?? [];
+  if (!defaults.length) return specs;
+  const known = new Map(defaults.map((m) => [m.id, m]));
+  const silent = new Set<string>();
+  for (const m of raw) {
+    const id = m?.id;
+    if (typeof id === "string" && !hasCapabilityMetadata(m)) silent.add(id.startsWith("models/") ? id.slice("models/".length) : id);
+  }
+  return specs.map((s) => {
+    const d = silent.has(s.id) ? known.get(s.id) : undefined;
+    if (!d) return s;
+    const extra = CAPABILITY_TAGS.filter((t) => d.tags.includes(t) && !s.tags.includes(t));
+    if (!extra.length && (s.ctx || !d.ctx)) return s;
+    return { ...s, tags: [...s.tags, ...extra], ctx: s.ctx || d.ctx };
+  });
+}
+
 function apply(provider: any, raw: any[]): boolean {
-  const specs = toSpecs(raw, provider.discoverFreeOnly ?? false);
+  const specs = inheritKnownCapabilities(provider, raw, toSpecs(raw, provider.discoverFreeOnly ?? false));
   if (specs.length) {
     provider.models = specs;
     provider._discovered = true;

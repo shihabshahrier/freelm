@@ -112,3 +112,78 @@ def test_client_discovers_then_chats():
         # discovery ran -> provider now serves the live free list
         assert [m.id for m in llm.providers[0].models][0] == "vendor/big-70b:free"
     assert r.text == "hi"
+
+
+GROQ_MODELS = "https://api.groq.com/openai/v1/models"
+# Groq's catalog as it answered on 2026-12-07: ids and context only, no capability fields
+GROQ_JSON = {
+    "data": [
+        {"id": "allam-2-7b", "context_window": 4096},
+        {"id": "openai/gpt-oss-120b", "context_window": 131072},
+        {"id": "qwen/qwen3.8-27b", "context_window": 131072},
+        {"id": "whisper-large-v3", "context_window": 448},
+    ]
+}
+
+
+@respx.mock
+def test_discovery_keeps_builtin_capabilities_when_the_catalog_is_silent():
+    from freelm import Groq
+    from freelm.registry import resolve_models
+
+    respx.get(GROQ_MODELS).mock(return_value=httpx.Response(200, json=GROQ_JSON))
+    p = Groq("k")
+    assert discover_sync(p) is True
+    by_id = {m.id: m for m in p.models}
+    assert "tools" in by_id["qwen/qwen3.8-27b"].tags
+    assert "tools" in by_id["openai/gpt-oss-120b"].tags
+    assert "tools" not in by_id["allam-2-7b"].tags  # not in the built-in list: nothing is invented
+    # `chat:tools` used to resolve to nothing here, so Groq never served a tool call
+    assert resolve_models(p.models, "chat:tools") == ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+
+
+@respx.mock
+def test_tiny_context_models_rank_last_for_auto():
+    from freelm import Groq
+
+    respx.get(GROQ_MODELS).mock(return_value=httpx.Response(200, json=GROQ_JSON))
+    p = Groq("k")
+    discover_sync(p)
+    assert [m.id for m in p.models] == ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "allam-2-7b"]
+
+
+def test_catalog_capability_metadata_wins_over_the_builtin_list():
+    from freelm import Mistral
+    from freelm.discovery import _apply
+
+    p = Mistral("k")
+    assert "tools" in p.models[0].tags  # built-in entry says tools
+    raw = [{"id": p.models[0].id, "capabilities": {"completion_chat": True, "function_calling": False}}]
+    assert _apply(p, raw) is True
+    assert "tools" not in p.models[0].tags  # the catalog said no, and it knows better
+
+
+def test_tool_only_decoders_are_not_chat_models():
+    # OpenRouter's entry for scaledown/toolcall:free on 2026-12-07; plain chat got HTTP 400 from it
+    data = [
+        {"id": "scaledown/toolcall:free", "context_length": 1000000, "supported_parameters": ["tool_choice", "tools"]},
+        {"id": "vendor/chat-70b:free", "context_length": 131072,
+         "supported_parameters": ["max_tokens", "temperature", "tool_choice", "tools"]},
+    ]
+    assert [s.id for s in to_specs(data, free_only=True)] == ["vendor/chat-70b:free"]
+
+
+def test_requesty_catalog_prices_and_capabilities():
+    raw = [
+        {"id": "nvidia/free-30b", "api": "chat", "input_price": 0, "output_price": 0, "cached_price": 0,
+         "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0, "output_price": 0}], "context_window": 1048576,
+         "supports_tool_calling": True, "supports_vision": False, "supports_reasoning": True},
+        {"id": "vendor/paid-70b", "api": "chat", "input_price": 1.54e-06, "output_price": 4.84e-06,
+         "supports_tool_calling": True},
+        {"id": "vendor/free-image", "input_price": 0, "output_price": 0, "supports_output_text": False},
+    ]
+    specs = to_specs(raw, free_only=True)
+    assert [s.id for s in specs] == ["nvidia/free-30b"]  # paid and image-only entries dropped
+    assert {"tools", "reasoning"} <= set(specs[0].tags) and "vision" not in specs[0].tags
+    assert specs[0].ctx == 1048576 and specs[0].free is True
+    assert {s.id: s.free for s in to_specs(raw[:2], free_only=False)} == {"nvidia/free-30b": True, "vendor/paid-70b": False}

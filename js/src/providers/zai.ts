@@ -18,9 +18,11 @@ export class ZAI extends Provider {
   static baseUrl = "https://api.z.ai/api/paas/v4";
   // No published RPM: the free models are concurrency-limited (checked 2026-10).
   static tiers: Record<string, TierLimit> = { free: { rpm: 10, rpd: null } };
+  // glm-4.5-flash leads: on 2026-12-07 it answered every check, while 4.7-flash
+  // and 4.6v-flash returned 429 code 1305 ("temporarily overloaded") each time.
   static defaultModels: ModelSpec[] = [
-    modelSpec("glm-4.7-flash", ["chat", "tools", "reasoning"], 200000),
     modelSpec("glm-4.5-flash", ["chat", "fast", "tools"], 128000),
+    modelSpec("glm-4.7-flash", ["chat", "tools", "reasoning"], 200000),
     modelSpec("glm-4.6v-flash", ["chat", "vision", "tools"], 128000),
   ];
 

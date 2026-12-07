@@ -187,6 +187,11 @@ _TOO_BIG_HINTS = (
     "context", "too long", "too large", "reduce the length", "maximum length",
     "token limit", "tokens per minute",
 )
+# The model wrote a tool call the provider could not accept (Groq: code
+# "tool_use_failed", "Failed to call a function", "tool call validation
+# failed"). The request is fine and the same model often succeeds next time, so
+# this is that model's failure: try the next model, do not blame the request.
+_TOOL_GENERATION_HINTS = ("tool_use_failed", "failed to call a function", "tool call validation failed")
 # Bad-key errors some providers send as 400 (Google: API_KEY_INVALID).
 _AUTH_HINTS = (
     "api key not valid", "api_key_invalid", "api key expired", "api_key_expired",
@@ -259,7 +264,8 @@ def classify(status: int, headers: Optional[Dict[str, str]], body: str, provider
     if status in (400, 413, 422):
         if "model" in low and any(h in low for h in _GONE_HINTS):
             return ModelNotFound(provider, status, msg, gone=True, retired=any(h in low for h in _RETIRED_HINTS))
-        if status == 413 or any(h in low for h in _TOO_BIG_HINTS) or "model" in low:
+        if (status == 413 or any(h in low for h in _TOO_BIG_HINTS) or "model" in low
+                or any(h in low for h in _TOOL_GENERATION_HINTS)):
             # this model can't take *this* request (too big, unsupported
             # parameter, ...) — another model or provider may
             return ModelNotFound(provider, status, msg)
