@@ -282,7 +282,22 @@ export function escapeControlInStrings(text: string): string {
 /** JSON.parse that reads a raw control character inside a string as written,
  * like Python's `json.loads(strict=False)`. Throws on anything else invalid. */
 export function parseJsonLenient(text: string): unknown {
-  return JSON.parse(/[\u0000-\u001f]/.test(text) ? escapeControlInStrings(text) : text);
+  const value = JSON.parse(/[\u0000-\u001f]/.test(text) ? escapeControlInStrings(text) : text);
+  if (!shallow(value)) throw new SyntaxError("nested too deeply");
+  return value;
+}
+
+const MAX_DEPTH = 100; // tool arguments are a few levels deep; far beyond that is noise or an attack
+
+function shallow(value: unknown): boolean {
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length) {
+    const [v, depth] = stack.pop()!;
+    if (v === null || typeof v !== "object") continue;
+    if (depth > MAX_DEPTH) return false;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return true;
 }
 
 /** Tool arguments as an object. A free model sometimes emits broken JSON; an

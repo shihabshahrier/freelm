@@ -287,8 +287,10 @@ def test_a_provider_reply_that_is_not_what_it_should_be():
         "message"]
     # Python reads NaN and would write it back as JSON no client can parse
     assert arguments('{"x": NaN, "y": Infinity}') == "{}"
-    # nested deeper than the parser goes
+    # nested deeper than any tool's arguments are (old Pythons refuse to parse it, new ones to write it)
     assert arguments('{"a": ' + "[" * 100000 + "]" * 100000 + "}") == "{}"
+    assert arguments('{"a": ' + "[" * 5000 + "]" * 5000 + "}") == "{}"
+    assert arguments('{"a": ' + "[" * 50 + "]" * 50 + "}") != "{}"
 
 
 def _chunk(delta=None, finish=None, usage=None):

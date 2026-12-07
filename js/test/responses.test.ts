@@ -798,6 +798,9 @@ describe("replies and requests that are not what they should be", () => {
         .output[0].arguments;
     expect(rc.responseFromChat(resp("hi", 5 as any), { input: "x" }, "m", table).output.map((i: any) => i.type)).toEqual(["message"]);
     expect(args('{"x": NaN, "y": Infinity}')).toBe("{}");
+    // nested deeper than any tool's arguments are
+    expect(args(`{"a": ${"[".repeat(5000)}${"]".repeat(5000)}}`)).toBe("{}");
+    expect(args(`{"a": ${"[".repeat(50)}${"]".repeat(50)}}`)).not.toBe("{}");
   });
 
   it("takes a very long tool list without overflowing the stack", () => {

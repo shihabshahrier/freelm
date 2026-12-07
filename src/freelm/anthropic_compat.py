@@ -274,11 +274,30 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
+_MAX_DEPTH = 100  # tool arguments are a few levels deep; far beyond that is noise or an attack
+
+
+def _shallow(value: Any) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        v, depth = stack.pop()
+        if isinstance(v, (dict, list)):
+            if depth > _MAX_DEPTH:
+                return False
+            stack.extend((child, depth + 1) for child in (v.values() if isinstance(v, dict) else v))
+    return True
+
+
 def _loads(text: str) -> Any:
     """``json.loads`` for what a model wrote as tool arguments: a raw newline or
-    tab inside a string is kept, and ``NaN`` / ``Infinity`` are refused (Python
-    would read them and then write them back out as JSON no client can parse)."""
-    return json.loads(text, strict=False, parse_constant=_no_constant)
+    tab inside a string is kept, ``NaN`` / ``Infinity`` are refused (Python
+    would read them and then write them back out as JSON no client can parse),
+    and so is nesting deeper than ``_MAX_DEPTH`` (newer Pythons parse it and
+    then overflow writing it back)."""
+    value = json.loads(text, strict=False, parse_constant=_no_constant)
+    if not _shallow(value):
+        raise ValueError("nested too deeply")
+    return value
 
 
 def _tool_input(arguments: Any) -> Dict[str, Any]:
