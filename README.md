@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/freelm-logo-dark.png">
+    <img src="https://raw.githubusercontent.com/shihabshahrier/freelm/main/assets/freelm-logo-light.png" alt="freelm: free LLM API for Python and Node.js" width="340">
+  </picture>
+</p>
+
 # freelm — free LLM API for Python & Node.js (OpenAI-compatible, auto-failover)
 
 [![PyPI](https://img.shields.io/pypi/v/freelm?label=PyPI)](https://pypi.org/project/freelm/)
