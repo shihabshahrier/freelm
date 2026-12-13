@@ -3,7 +3,7 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.7.2] - 2026-12-13
 
 ### Changed
 - **`freelm doctor` is several times faster.** It used to test one provider
