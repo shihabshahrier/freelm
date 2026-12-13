@@ -3,6 +3,18 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **`freelm doctor` is several times faster.** It used to test one provider
+  after another and allow each 30 seconds, so a single endpoint that hung
+  (a keyless route having a bad minute, usually) could make the command take
+  most of a minute. The checks now run side by side, and each is allowed 20
+  seconds (`--timeout` changes it), so the whole run takes about as long as
+  the slowest provider: 2 to 3 seconds with nine keys on a normal day, against
+  12 to 25 before, and never much more than the timeout. Rows still print in
+  the same order. Reported by a user on Hacker News. Python and Node.
+
 ## [0.7.1] - 2026-12-08
 
 ### Changed

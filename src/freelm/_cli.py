@@ -3,7 +3,7 @@
     freelm chat "explain failover in one line" [--model auto] [--stream]
     freelm models [--provider openrouter]
     freelm health
-    freelm doctor [--json]                    # live-check every key, with fixes
+    freelm doctor [--json] [--timeout S]      # live-check every key at once, with fixes
     freelm serve [--port 4000] [--api-key K]  # local OpenAI-compatible endpoint
     freelm claude [...]                       # Claude Code on free models
     freelm codex [...]                        # the Codex CLI on free models
@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from ._version import __version__
@@ -59,7 +60,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", help="live-check every configured key and say how to fix failures")
     d.add_argument("--json", action="store_true", help="machine-readable output")
-    d.add_argument("--timeout", type=float, default=30.0, help="seconds per key (default: 30)")
+    d.add_argument("--timeout", type=float, default=DOCTOR_TIMEOUT,
+                   help=f"seconds allowed per check (default: {DOCTOR_TIMEOUT:g})")
 
     s = sub.add_parser("serve", help="run a local OpenAI-compatible endpoint (/v1/chat/completions, /v1/models)")
     s.add_argument("--host", default=os.getenv("FREELM_HOST", "127.0.0.1"), help="bind address (default: 127.0.0.1)")
@@ -151,6 +153,10 @@ def _cmd_health(_args: argparse.Namespace) -> int:
 
 # -- doctor ---------------------------------------------------------------------
 
+# How long one check may take. The checks run side by side, so this is also about the longest the whole
+# command can take: a provider that hangs costs this much once, not once per provider.
+DOCTOR_TIMEOUT = 20.0
+
 
 def _short(exc: BaseException) -> str:
     """The human part of a provider error body (JSON ``message``/``detail``)."""
@@ -234,31 +240,42 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             for s in missing:
                 print(f"  {s.name:11} export {' '.join(v + '=...' for v in env_vars(s))}   {s.signup_url}")
             print("\nSet one or more, then run `freelm doctor` again.")
-    rows: List[Dict[str, Any]] = []
-    for spec, keys in configured:
-        for key in keys:
-            try:
-                p = build_provider(spec, key)
-            except ConfigError as e:  # e.g. a Cloudflare token without its account id
-                row = {"provider": spec.name, "key": mask_key(key), "model": None, "latency_ms": None,
-                       "status": "FAIL", "works": False, "detail": str(e)}
-            else:
-                row = _check(p, spec.signup_url, args.timeout)
-            rows.append(row)
-            if not args.json:
-                print(f"  {row['provider']:11} {row['key']:16} {row['status']:4}  {row['detail']}", flush=True)
+    def key_row(spec: Any, key: str) -> Dict[str, Any]:
+        try:
+            p = build_provider(spec, key)
+        except ConfigError as e:  # e.g. a Cloudflare token without its account id
+            return {"provider": spec.name, "key": mask_key(key), "model": None, "latency_ms": None,
+                    "status": "FAIL", "works": False, "detail": str(e)}
+        return _check(p, spec.signup_url, args.timeout)
 
-    keyless_rows: List[Dict[str, Any]] = []
-    if check_keyless:
+    def show(row: Dict[str, Any]) -> None:
         if not args.json:
-            print("\nkeyless endpoints (no signup; low limits; free routes may log prompts):")
-        for cls in KEYLESS:
-            if have_keys and any(p == cls.name for p in (s.name for s, k in configured if k)):
-                continue  # already checked with your key
-            row = _check(cls(), "", args.timeout)
-            keyless_rows.append(row)
+            print(f"  {row['provider']:11} {row['key']:16} {row['status']:4}  {row['detail']}", flush=True)
+
+    # Every check is its own request to its own provider, so they all start at once. The run then takes as long
+    # as the slowest provider, not the sum of them (one hung keyless endpoint used to add its whole timeout).
+    # Rows still print in a fixed order, each as soon as it and the rows before it have an answer.
+    key_jobs = [(spec, key) for spec, keys in configured for key in keys]
+    keyed = {spec.name for spec, keys in configured if keys}
+    keyless_jobs = [cls for cls in KEYLESS if cls.name not in keyed] if check_keyless else []  # keyed: checked above
+    rows: List[Dict[str, Any]] = []
+    keyless_rows: List[Dict[str, Any]] = []
+    pool = ThreadPoolExecutor(max_workers=max(1, min(16, len(key_jobs) + len(keyless_jobs))),
+                              thread_name_prefix="freelm-doctor")
+    try:
+        key_runs = [pool.submit(key_row, spec, key) for spec, key in key_jobs]
+        keyless_runs = [pool.submit(_check, cls(), "", args.timeout) for cls in keyless_jobs]
+        for run in key_runs:
+            rows.append(run.result())
+            show(rows[-1])
+        if check_keyless:
             if not args.json:
-                print(f"  {row['provider']:11} {row['key']:16} {row['status']:4}  {row['detail']}", flush=True)
+                print("\nkeyless endpoints (no signup; low limits; free routes may log prompts):")
+            for run in keyless_runs:
+                keyless_rows.append(run.result())
+                show(keyless_rows[-1])
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: do not start checks that have not begun
 
     working = [r for r in rows if r["works"]]
     keyless_ok = [r for r in keyless_rows if r["works"]]

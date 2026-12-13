@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { DOCTOR_TIMEOUT, main } from "../src/cli.js";
 import { PROVIDER_ENV } from "../src/config.js";
 
 const OK = JSON.stringify({
@@ -195,3 +195,55 @@ it("doctor shows Cloudflare's error messages", async () => {
   expect(line).toContain("key rejected (401): Authentication error");
 });
 
+
+function threeKeys(): string[] {
+  process.env.OPENROUTER_API_KEY = "sk-or-key-aaaaaaaaaaaa";
+  process.env.GEMINI_API_KEY = "AIza-key-bbbbbbbbbbbb";
+  process.env.GROQ_API_KEY = "gsk_key-cccccccccccc";
+  const wanted = new Set(["OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"]);
+  return PROVIDER_ENV.filter((s) => s.keyVars.some((v) => wanted.has(v))).map((s) => s.name); // the order doctor lists them in
+}
+
+it("doctor runs its checks side by side", async () => {
+  // One slow provider must not hold up the others: all three chat requests are in flight at once.
+  threeKeys();
+  const waiting: (() => void)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: any) => {
+      if (String(url).endsWith("/models")) return new Response("nope", { status: 500 });
+      // answers only when all three have arrived; checks run one after another would time out here
+      await new Promise<void>((go) => {
+        waiting.push(go);
+        if (waiting.length === 3) for (const w of waiting) w();
+      });
+      return new Response(OK, { status: 200 });
+    }),
+  );
+  expect(await main(["doctor", "--timeout", "2"])).toBe(0);
+  expect(out.join("")).toContain("3 of 3 key(s) working");
+});
+
+it("doctor prints rows in a fixed order whatever answers first", async () => {
+  const order = threeKeys();
+  const host: Record<string, string> = { openrouter: "openrouter.ai", google: "generativelanguage", groq: "api.groq.com" };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.endsWith("/models")) return new Response("nope", { status: 500 });
+      const name = order.find((n) => u.includes(host[n]))!;
+      await new Promise((r) => setTimeout(r, 60 * (order.length - order.indexOf(name)))); // the first row answers last
+      return new Response(OK.replace('"model":"m"', `"model":"model-of-${name}"`), { status: 200 });
+    }),
+  );
+  expect(await main(["doctor"])).toBe(0);
+  const text = out.join("");
+  const at = order.map((n) => text.indexOf(`model-of-${n}`));
+  expect(at.every((i) => i >= 0)).toBe(true);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+});
+
+it("doctor gives each check twenty seconds unless told", () => {
+  expect(DOCTOR_TIMEOUT).toBe(20);
+});
