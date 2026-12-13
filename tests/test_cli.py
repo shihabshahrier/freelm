@@ -177,3 +177,66 @@ def test_doctor_shows_cloudflare_error_messages(monkeypatch, capsys):
     assert main(["doctor"]) == 1
     line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("cloudflare"))
     assert "key rejected (401): Authentication error" in line
+
+
+def _fake_row(p, model="m"):
+    return {"provider": p.name, "key": p.keys[0].masked(), "model": model, "latency_ms": 1,
+            "status": "OK", "works": True, "detail": f"{model} · 1 ms"}
+
+
+def _three_keys(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-key-aaaaaaaaaaaa")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-key-bbbbbbbbbbbb")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_key-cccccccccccc")
+    wanted = {"OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"}
+    return [s.name for s in PROVIDER_ENV if wanted & set(s.key_vars)]  # the order doctor lists them in
+
+
+def test_doctor_runs_its_checks_side_by_side(monkeypatch, capsys):
+    """One slow provider must not hold up the others: all three checks are in flight at once."""
+    import threading
+
+    import freelm._cli as cli
+
+    _three_keys(monkeypatch)
+    together = threading.Barrier(3, timeout=10)
+
+    def check(p, signup, timeout):
+        together.wait()  # checks run one after another would never fill the barrier, and fail here
+        return _fake_row(p)
+
+    monkeypatch.setattr(cli, "_check", check)
+    assert main(["doctor"]) == 0
+    assert "3 of 3 key(s) working" in capsys.readouterr().out
+
+
+def test_doctor_prints_rows_in_a_fixed_order_whatever_answers_first(monkeypatch, capsys):
+    import time
+
+    import freelm._cli as cli
+
+    order = _three_keys(monkeypatch)
+
+    def check(p, signup, timeout):
+        time.sleep(0.1 * (len(order) - order.index(p.name)))  # the first row is the slowest to answer
+        return _fake_row(p, model=f"model-of-{p.name}")
+
+    monkeypatch.setattr(cli, "_check", check)
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert [out.index(f"model-of-{name}") for name in order] == sorted(out.index(f"model-of-{name}") for name in order)
+
+
+def test_doctor_gives_each_check_twenty_seconds_unless_told(monkeypatch, capsys):
+    import freelm._cli as cli
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-key-bbbbbbbbbbbb")
+    seen = []
+
+    def check(p, signup, timeout):
+        seen.append(timeout)
+        return _fake_row(p)
+
+    monkeypatch.setattr(cli, "_check", check)
+    assert main(["doctor"]) == 0 and main(["doctor", "--timeout", "5"]) == 0
+    assert seen == [20.0, 5.0] and cli.DOCTOR_TIMEOUT == 20.0

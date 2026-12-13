@@ -3,7 +3,7 @@
  *   freelm chat "explain failover in one line" [--model auto] [--stream] [--strategy smart]
  *   freelm models [--provider openrouter]
  *   freelm health
- *   freelm doctor [--json]                    # live-check every key, with fixes
+ *   freelm doctor [--json] [--timeout S]      # live-check every key at once, with fixes
  *   freelm serve [--port 4000] [--api-key K]  # local OpenAI-compatible endpoint
  *   freelm claude [-p "explain this repo"]    # Claude Code on free models
  *   freelm codex [exec "explain this repo"]   # the Codex CLI on free models
@@ -120,6 +120,10 @@ function cmdHealth(argv: string[]): number {
 
 // -- doctor ----------------------------------------------------------------------
 
+/** How long one check may take, in seconds. The checks run side by side, so this is also about the longest
+ *  the whole command can take: a provider that hangs costs this much once, not once per provider. */
+export const DOCTOR_TIMEOUT = 20;
+
 /** The human part of a provider error body (JSON message/detail). */
 function short(e: any): string {
   let msg: string = e?.detail ?? e?.message ?? String(e);
@@ -169,8 +173,8 @@ async function check(p: any, signup: string, timeout: number): Promise<Record<st
 }
 
 async function cmdDoctor(argv: string[]): Promise<number> {
-  const { values } = parseArgs({ args: argv, options: { json: { type: "boolean", default: false }, timeout: { type: "string", default: "30" } } });
-  const timeout = Number(values.timeout) || 30;
+  const { values } = parseArgs({ args: argv, options: { json: { type: "boolean", default: false }, timeout: { type: "string", default: String(DOCTOR_TIMEOUT) } } });
+  const timeout = Number(values.timeout) || DOCTOR_TIMEOUT;
   const configured = PROVIDER_ENV.map((spec) => [spec, envKeys(spec)] as const);
   // paid-only providers (Cerebras, Mistral) are checked when a key is set, never suggested
   const missing = configured.filter(([s, k]) => !k.length && s.free !== false).map(([s]) => s);
@@ -188,29 +192,35 @@ async function cmdDoctor(argv: string[]): Promise<number> {
     say("\nSet one or more, then run `freelm doctor` again.");
   }
   const line = (r: Record<string, any>) => `  ${r.provider.padEnd(11)} ${String(r.key).padEnd(16)} ${r.status.padEnd(4)}  ${r.detail}`;
-  const rows: Record<string, any>[] = [];
-  for (const [spec, keys] of configured) {
-    for (const key of keys) {
-      let row: Record<string, any>;
-      try {
-        row = await check(buildProvider(spec, [key]), spec.signupUrl, timeout);
-      } catch (e) {
-        if (!(e instanceof ConfigError)) throw e;
-        // e.g. a Cloudflare token without its account id
-        row = { provider: spec.name, key: maskKey(key), model: null, latency_ms: null, status: "FAIL", works: false, detail: e.message };
-      }
-      rows.push(row);
-      say(line(row));
+  const keyRow = async (spec: (typeof PROVIDER_ENV)[number], key: string): Promise<Record<string, any>> => {
+    try {
+      return await check(buildProvider(spec, [key]), spec.signupUrl, timeout);
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      // e.g. a Cloudflare token without its account id
+      return { provider: spec.name, key: maskKey(key), model: null, latency_ms: null, status: "FAIL", works: false, detail: e.message };
     }
+  };
+  // Every check is its own request to its own provider, so they all start at once. The run then takes as long as
+  // the slowest provider, not the sum of them (one hung keyless endpoint used to add its whole timeout). Rows still
+  // print in a fixed order, each as soon as it and the rows before it have an answer.
+  const keyed = new Set(configured.filter(([, k]) => k.length).map(([s]) => s.name));
+  const keylessJobs = checkKeyless ? KEYLESS.map((cls) => new (cls as any)()).filter((p: any) => !keyed.has(p.name)) : []; // keyed: checked above
+  const keyRuns = configured.flatMap(([spec, keys]) => keys.map((key) => keyRow(spec, key)));
+  const keylessRuns = keylessJobs.map((p: any) => check(p, "", timeout));
+  // A run that fails while an earlier row is still awaited must not count as unhandled; the await below still throws it.
+  for (const run of [...keyRuns, ...keylessRuns]) run.catch(() => {});
+  const rows: Record<string, any>[] = [];
+  for (const run of keyRuns) {
+    const row = await run;
+    rows.push(row);
+    say(line(row));
   }
   const keylessRows: Record<string, any>[] = [];
   if (checkKeyless) {
     say("\nkeyless endpoints (no signup; low limits; free routes may log prompts):");
-    const keyed = new Set(configured.filter(([, k]) => k.length).map(([s]) => s.name));
-    for (const cls of KEYLESS) {
-      const p = new (cls as any)();
-      if (keyed.has(p.name)) continue; // already checked with your key
-      const row = await check(p, "", timeout);
+    for (const run of keylessRuns) {
+      const row = await run;
       keylessRows.push(row);
       say(line(row));
     }
