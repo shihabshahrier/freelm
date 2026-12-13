@@ -6,7 +6,7 @@ freelm handles your provider API keys, so we take key exposure seriously.
 
 Please **don't open a public issue**. Use GitHub's private
 [security advisory form](https://github.com/shihabshahrier/freelm/security/advisories/new)
-or email shahriarlabs@gmail.com. You'll get an acknowledgement within a few
+or email shihab@shahriarlabs.com. You'll get an acknowledgement within a few
 days; fixes ship as patch releases for both the PyPI and npm packages.
 
 ## What freelm guarantees
