@@ -469,7 +469,7 @@ tier.
 [Changelog](https://github.com/shihabshahrier/freelm/blob/main/CHANGELOG.md) ·
 [Contributing](https://github.com/shihabshahrier/freelm/blob/main/CONTRIBUTING.md) ·
 [Security](https://github.com/shihabshahrier/freelm/blob/main/SECURITY.md) ·
-[Website & docs](https://shihub.site/freelm) · [PyPI](https://pypi.org/project/freelm/) ·
+[Website & docs](https://shahriarlabs.com/products/freelm/) · [PyPI](https://pypi.org/project/freelm/) ·
 [npm](https://www.npmjs.com/package/freelm)
 
 MIT © Shahriar Labs

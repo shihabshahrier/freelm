@@ -3,6 +3,13 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.3] - 2026-12-22
+
+### Changed
+- **Package links and contact address.** The npm and PyPI pages now point to
+  <https://shahriarlabs.com/products/freelm/> for the site and the docs, and
+  name shihab@shahriarlabs.com as the contact. No code change. Python and Node.
+
 ## [0.7.2] - 2026-12-13
 
 ### Changed

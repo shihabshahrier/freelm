@@ -46,7 +46,7 @@ dev = ["pytest>=7", "respx>=0.20", "anyio>=4", "ruff>=0.4"]
 
 [project.urls]
 Homepage = "https://shahriarlabs.com/products/freelm/"
-Documentation = "https://shihub.site/freelm/docs"
+Documentation = "https://shahriarlabs.com/products/freelm/"
 Repository = "https://github.com/shihabshahrier/freelm"
 Changelog = "https://github.com/shihabshahrier/freelm/blob/main/CHANGELOG.md"
 Issues = "https://github.com/shihabshahrier/freelm/issues"
