@@ -1,6 +1,6 @@
 {
   "name": "freelm",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Free LLM API for Node.js & TypeScript: OpenAI-compatible client and local endpoint over Gemini, Groq, OpenRouter, Cloudflare and more free tiers. Fast failover, zero deps.",
   "keywords": [
     "llm",
@@ -52,7 +52,7 @@
   ],
   "license": "MIT",
   "author": "Shihab Shahriar Antor <shihab@shahriarlabs.com>",
-  "homepage": "https://shihub.site/freelm/docs",
+  "homepage": "https://shahriarlabs.com/products/freelm/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shihabshahrier/freelm.git",
