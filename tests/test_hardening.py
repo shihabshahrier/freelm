@@ -117,13 +117,15 @@ def test_cerebras_429_benches_the_model_not_the_key():
     assert [json.loads(x.request.content)["model"] for x in route.calls] == ["gpt-oss-120b", "qwen", "qwen"]
 
 
-def test_groq_paces_to_its_per_model_free_limit():
-    # 10 requests a minute and 100 a day per model on 2026-12-22. The daily
-    # figure is per model, so the key itself carries no daily cap.
+def test_groq_keeps_no_key_wide_daily_cap():
+    # 10 requests a minute and 100 a day per model on 2026-12-22. Both are per
+    # model: the key is paced at the three built-in chat models' 10 each and
+    # carries no daily cap of its own (it counted 1,000, which no model allows).
     g = Groq("gsk_test", discover=False)
-    assert (g.rpm, g.rpd) == (10, None)
-    assert g.keys[0].bucket.rate_per_min == 10 and g.keys[0].rpd is None
-    assert Groq("gsk_test", discover=False, rpm=30).rpm == 30  # your own figure still wins
+    assert (g.rpm, g.rpd) == (30, None)
+    assert g.keys[0].bucket.rate_per_min == 30 and g.keys[0].rpd is None
+    assert g.rate_limit_scope("") == "model"  # what makes a per-model limit safe to meet
+    assert Groq("gsk_test", discover=False, rpm=10).rpm == 10  # your own figure still wins
 
 
 @respx.mock

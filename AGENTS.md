@@ -88,7 +88,7 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   saying the model needs a paid plan is `ModelNotFound(gone=True)`); 429
   `RateLimited` → cool key (an hour when the body says the *daily* quota is
   spent and no retry time is given — `DAILY_QUOTA_RETRY`), or if model-scoped per
-  `rate_limit_scope` (Gemini, Groq, Z.ai, Cohere: per-model quotas) bench just the model;
+  `rate_limit_scope` (Gemini, Groq, Cerebras, Z.ai, Cohere: per-model quotas) bench just the model;
   408/409/425/any 5xx `Transient` → breaker + backoff, or if model-scoped per
   `transient_scope` (Gemini "high demand") bench the model; 404/410 and
   400/422 "decommissioned/no longer..." `ModelNotFound(gone=True)` → bench the
@@ -106,7 +106,7 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   for causes that hit everyone — retired 410/"end of life", OpenRouter
   `rate_limit_scope == "upstream"`, model-scoped overload 5xx) and per key
   (`KeyState.bench_model`, for that account's per-model quota — scope
-  `"model"` 429s on Gemini/Groq/Z.ai/Cohere/OVH — "no access" 404s and 402s naming the
+  `"model"` 429s on Gemini/Groq/Cerebras/Z.ai/Cohere/OVH — "no access" 404s and 402s naming the
   model). Benched candidates keep their rank slot in `order_candidates` and
   are skipped in `select_candidate` — dropping them would let a provider full
   of dead models monopolise rank 0 and starve the interleave. `soonest_wait`

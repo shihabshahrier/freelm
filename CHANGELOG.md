@@ -6,14 +6,14 @@ All notable changes to `freelm` are documented here. Format follows
 ## [0.7.4] - 2026-12-22
 
 ### Fixed
-- **Groq is paced to its current free limits.** Groq's free plan now allows 10
-  requests a minute and 100 a day per model (its rate-limits page and the live
-  `x-ratelimit-limit-requests` header, checked 2026-12-22); freelm still paced
-  a key at 30 a minute and counted 1,000 a day, so it sent requests Groq was
-  bound to refuse. A key is now paced at 10 a minute. The daily cap is per
-  model, so freelm no longer counts one for the whole key: a model that runs
-  out answers 429 and rests alone while the key's other models keep serving.
-  Pass `rpm=` to set your own pace. Python and Node.
+- **Groq's lower free limits.** Groq's free plan now allows 10 requests a
+  minute and 100 a day per model (its rate-limits page and the live
+  `x-ratelimit-limit-requests` header, checked 2026-12-22), down from 30 and
+  1,000. freelm counted 1,000 requests a day for a whole key, a figure no model
+  allows now; both limits are per model, so that count is gone and a model that
+  runs out answers 429 and rests alone while the key's other models keep
+  serving. The key's pace stays at 30 a minute, the three built-in chat models'
+  10 each. The README states the new figures. Python and Node.
 - **A Cerebras 429 rests the model, not the key.** Trial limits are per model
   and far apart (gpt-oss-120b 5 requests a minute, qwen-3.8-27b 300, per
   Cerebras's rate-limits page on 2026-12-22), and freelm cooled the whole key

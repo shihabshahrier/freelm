@@ -101,14 +101,16 @@ describe("error taxonomy", () => {
     expect(calls.map((x) => x.model)).toEqual(["gpt-oss-120b", "qwen", "qwen"]);
   });
 
-  it("Groq paces to its per-model free limit", () => {
-    // 10 requests a minute and 100 a day per model on 2026-12-22. The daily
-    // figure is per model, so the key itself carries no daily cap.
+  it("Groq keeps no key-wide daily cap", () => {
+    // 10 requests a minute and 100 a day per model on 2026-12-22. Both are per
+    // model: the key is paced at the three built-in chat models' 10 each and
+    // carries no daily cap of its own (it counted 1,000, which no model allows).
     const g = new Groq("gsk_test", { discover: false });
-    expect([g.rpm, g.rpd]).toEqual([10, null]);
-    expect(g.keys[0].bucket?.ratePerMin).toBe(10);
+    expect([g.rpm, g.rpd]).toEqual([30, null]);
+    expect(g.keys[0].bucket?.ratePerMin).toBe(30);
     expect(g.keys[0].rpd).toBeNull();
-    expect(new Groq("gsk_test", { discover: false, rpm: 30 }).rpm).toBe(30); // your own figure still wins
+    expect(g.rateLimitScope("")).toBe("model"); // what makes a per-model limit safe to meet
+    expect(new Groq("gsk_test", { discover: false, rpm: 10 }).rpm).toBe(10); // your own figure still wins
   });
 
   it("an account-wide 402 still disables the key", async () => {
