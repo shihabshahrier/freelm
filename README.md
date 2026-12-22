@@ -242,8 +242,8 @@ See the
 
 | Provider | Get a free key | Environment variable | Notes |
 |----------|---------------|----------------------|-------|
-| Google AI Studio (Gemini) | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | Most generous free tier; per-model limits. Pro models have no free quota. |
-| Groq | [console.groq.com/keys](https://console.groq.com/keys) | `GROQ_API_KEY` | Very fast; per model 30 req/min, 1K req/day. Not xAI's "Grok" (that one is paid). |
+| Google AI Studio (Gemini) | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | Most generous free tier; per-model limits. Pro, Carbon and Neon have no free quota. |
+| Groq | [console.groq.com/keys](https://console.groq.com/keys) | `GROQ_API_KEY` | Very fast; per model 10 req/min, 100 req/day (checked 2026-12-22). Not xAI's "Grok" (that one is paid). |
 | OpenRouter | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `:free` models + the `openrouter/free` router only (guarded); 20 req/min, 50 req/day (1000/day after $10 of lifetime credit). |
 | Cloudflare Workers AI | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10,000 Neurons/day free on every account (a few hundred chats); Llama 4 Scout, gpt-oss, Qwen 3.8, Gemma 4, GLM-4.7-Flash. Token needs Workers AI permission. |
 | Z.ai (GLM) | [z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are free; other GLM models are paid, so they're blocked (guarded). |
@@ -373,8 +373,8 @@ that puts free providers behind one `/v1` endpoint. Pick freelm when you want fa
 nothing to run; see [How freelm compares](#how-freelm-compares).
 
 ### How many free LLM requests a day can I get?
-It depends on which free keys you add. Limits the providers publish, as checked on 2026-12-07: Groq 1,000 requests
-a day per model on three free chat models; OpenRouter 50 a day (1,000 after $10 of lifetime credit); Requesty 200
+It depends on which free keys you add. Limits the providers publish, as checked on 2026-12-07: Groq 100 requests
+a day per model on three free chat models (re-checked 2026-12-22); OpenRouter 50 a day (1,000 after $10 of lifetime credit); Requesty 200
 a day; Cloudflare Workers AI 10,000 Neurons a day (a few hundred chats); Cohere 1,000 calls a month on a trial key;
 Google Gemini's per-model daily limits on top. With no key at all, Kilo Gateway's free routes allow about 200
 requests an hour per IP. freelm counts each key's usage and moves to the next provider when one runs out.

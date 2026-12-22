@@ -303,7 +303,12 @@ it("paid-only providers are never suggested", () => {
 });
 
 it("built-in lists lead with models that answered on 2026-12-07", () => {
-  expect(new GoogleAIStudio("k").resolveModels("chat:large")[0]).toBe("gemini-3.6-flash");
+  // 2026-12-22: gemini-3-flash-preview answered every check while 3.6-flash answered one in five
+  const large = new GoogleAIStudio("k").resolveModels("chat:large");
+  expect(large.slice(0, 2)).toEqual(["gemini-3-flash-preview", "gemini-3.6-flash"]);
+  expect(large[large.length - 1]).toBe("gemini-4-hydrogen");
+  expect(new GoogleAIStudio("k").resolveModels("auto")[0]).toBe("gemini-3.5-flash-lite");
+  expect((GoogleAIStudio as any).defaultModels.map((m: any) => m.id)).not.toContain("gemini-helium"); // 503 on every check
   expect((GoogleAIStudio as any).defaultModels.map((m: any) => m.id)).not.toContain("gemini-3.7-flash");
   expect(new NIM("k").resolveModels("auto")[0]).toBe("nvidia/nemotron-3.5-bolt-e4b");
   expect(new ZAI("k").resolveModels("auto")[0]).toBe("glm-4.5-flash");

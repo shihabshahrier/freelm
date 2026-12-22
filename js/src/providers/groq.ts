@@ -3,13 +3,20 @@ import { modelSpec, ModelSpec } from "../registry.js";
 import { Provider, ProviderOptions, TierLimit } from "./base.js";
 
 /** Groq — OpenAI-compatible, very fast inference, free dev tier.
- * Free tier (console.groq.com/docs/rate-limits, checked 2026-10): per model
- * 30 RPM, 1K RPD, 8K TPM, 200K TPD. No credit card required. */
+ * Free plan (console.groq.com/docs/rate-limits and live x-ratelimit headers,
+ * checked 2026-12-22): per model 10 RPM, 100 RPD, 8K TPM, 200K TPD. It read
+ * 30 RPM and 1K RPD in 2026-10. No credit card required.
+ *
+ * The pace is per key and the limits are per model, so rpm follows the
+ * per-model figure: a key never sends one model more than it allows. There is
+ * no key-wide daily cap to count against: each model has its own 100, and a
+ * model that runs out answers 429 and is benched alone (rateLimitScope below)
+ * while the key's other models keep serving. */
 export class Groq extends Provider {
   static providerName = "groq";
   static baseUrl = "https://api.groq.com/openai/v1";
   static tiers: Record<string, TierLimit> = {
-    free: { rpm: 30, rpd: 1000 },
+    free: { rpm: 10, rpd: null },
   };
   // llama-3.3-70b-versatile and llama-3.1-8b-instant were shut down for free/dev
   // accounts on 2026-08-16; these are Groq's named successors (deprecations

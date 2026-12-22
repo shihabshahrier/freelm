@@ -25,26 +25,35 @@ export class GoogleAIStudio extends Provider {
     free: { rpm: 15, rpd: null },
     tier1: { rpm: 2000, rpd: null },
   };
-  // Checked live on the free tier 2026-12-07. gemini-3.6-flash answered every
-  // check and leads the large models (gemini-3.5-flash is now served by it).
-  // 3.8-flash and flash-latest are on Google's free list but answered 503
-  // "high demand" during the checks: that benches one model (transientScope)
-  // and the call moves on, so they stay, last. 3.7-flash left the free list and
-  // hung for 25 s or more in three checks of four, so it is out. Gemini 2.0 is
-  // shut down and 2.5 answers new accounts with 404 "no longer available to new
-  // users". Pro, Omni and the 4.x models have no free quota
-  // (429, limit 0) and are left out. Thinking models (3.x flash) can spend a
-  // small max_tokens budget entirely on reasoning (empty text,
-  // finish_reason=length): the lite models lead for `auto`, and the thinkers are
-  // tagged "reasoning".
+  // Checked live on the free tier on 2026-12-22, four to seven small requests a
+  // model over about half an hour. Google's pricing page lists the Flash and
+  // Flash-Lite models, 3 Flash Preview, Hydrogen and Helium as free of charge.
+  // The lite models answered every time and lead for `auto`.
+  // gemini-3-flash-preview answered every check in 1 to 3 s and leads the large
+  // models. 3.6-flash and 3.5-flash answered one check in five (the rest 503
+  // "high demand" or no answer in 30 s); 3.8-flash and flash-latest none. A 503
+  // benches one model (transientScope) and the call moves on, and all four
+  // answered on 2026-12-07, so they stay behind the preview model.
+  // gemini-4-hydrogen answered four checks of six (1.6 s to 29 s) and is last.
+  // gemini-helium answered 503 to every check and is left out. 3.5-flash is not
+  // on the pricing page's free list but still answers a free key. 3.7-flash hung
+  // in three checks of four on 2026-12-07 and is out. Gemini 2.0 is shut down
+  // and 2.5 answers new accounts with 404 "no longer available to new users".
+  // Pro, Omni, Carbon and Neon have no free quota and are left out. Both models
+  // added here took a tool definition and an image. Thinking models (3.x flash,
+  // hydrogen) can spend a small max_tokens budget entirely on reasoning (empty
+  // text, finish_reason=length): the lite models lead for `auto`, and the
+  // thinkers are tagged "reasoning".
   static defaultModels: ModelSpec[] = [
     modelSpec("gemini-3.5-flash-lite", ["chat", "fast", "small", "tools", "vision"], 1048576),
     modelSpec("gemini-3.1-flash-lite", ["chat", "fast", "small", "tools", "vision"], 1048576),
     modelSpec("gemini-flash-lite-latest", ["chat", "fast", "small", "tools", "vision"], 1048576),
+    modelSpec("gemini-3-flash-preview", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
     modelSpec("gemini-3.6-flash", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
     modelSpec("gemini-3.5-flash", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
     modelSpec("gemini-3.8-flash", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
     modelSpec("gemini-flash-latest", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
+    modelSpec("gemini-4-hydrogen", ["chat", "large", "tools", "vision", "reasoning"], 1048576),
   ];
 
   /** Gemini 3 answers 400 "Function call is missing a thought_signature" when a

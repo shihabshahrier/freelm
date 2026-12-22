@@ -84,6 +84,33 @@ describe("error taxonomy", () => {
     expect(calls.map((x) => x.model)).toEqual(["gpt-oss-120b", "qwen", "qwen"]);
   });
 
+  it("a Cerebras 429 benches the model, not the key", async () => {
+    // gpt-oss-120b allows 5 requests a minute on the trial and qwen-3.8-27b 300:
+    // the first one running out must not take the key's other models with it
+    const calls = mockFetch((_u, body) =>
+      body.model === "gpt-oss-120b"
+        ? new Response('{"message":"Requests per minute limit exceeded"}', { status: 429, headers: { "retry-after": "12" } })
+        : new Response(OK("other-model"), { status: 200 }),
+    );
+    const c = new Cerebras("csk-test", { models: [modelSpec("gpt-oss-120b", ["chat"]), modelSpec("qwen", ["chat"])] });
+    expect(c.rateLimitScope("")).toBe("model");
+    const llm = new FreeLLM([c]);
+    expect((await llm.chat("hi")).text).toBe("other-model");
+    expect((await llm.chat("hi")).text).toBe("other-model");
+    expect(c.keys[0].disabled).toBe(false);
+    expect(calls.map((x) => x.model)).toEqual(["gpt-oss-120b", "qwen", "qwen"]);
+  });
+
+  it("Groq paces to its per-model free limit", () => {
+    // 10 requests a minute and 100 a day per model on 2026-12-22. The daily
+    // figure is per model, so the key itself carries no daily cap.
+    const g = new Groq("gsk_test", { discover: false });
+    expect([g.rpm, g.rpd]).toEqual([10, null]);
+    expect(g.keys[0].bucket?.ratePerMin).toBe(10);
+    expect(g.keys[0].rpd).toBeNull();
+    expect(new Groq("gsk_test", { discover: false, rpm: 30 }).rpm).toBe(30); // your own figure still wins
+  });
+
   it("an account-wide 402 still disables the key", async () => {
     mockFetch(() => new Response('{"message":"Payment required"}', { status: 402 }));
     const c = new Cerebras("csk-test", { discover: false });

@@ -3,6 +3,32 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.4] - 2026-12-22
+
+### Fixed
+- **Groq is paced to its current free limits.** Groq's free plan now allows 10
+  requests a minute and 100 a day per model (its rate-limits page and the live
+  `x-ratelimit-limit-requests` header, checked 2026-12-22); freelm still paced
+  a key at 30 a minute and counted 1,000 a day, so it sent requests Groq was
+  bound to refuse. A key is now paced at 10 a minute. The daily cap is per
+  model, so freelm no longer counts one for the whole key: a model that runs
+  out answers 429 and rests alone while the key's other models keep serving.
+  Pass `rpm=` to set your own pace. Python and Node.
+- **A Cerebras 429 rests the model, not the key.** Trial limits are per model
+  and far apart (gpt-oss-120b 5 requests a minute, qwen-3.8-27b 300, per
+  Cerebras's rate-limits page on 2026-12-22), and freelm cooled the whole key
+  when one model ran out. Not checked with a live key: we do not hold one.
+  Python and Node.
+
+### Changed
+- **Gemini's built-in list follows what answered on 2026-12-22.**
+  `gemini-3-flash-preview` is added and leads `chat:large`: it answered every
+  check in 1 to 3 seconds, while gemini-3.6-flash answered one in five that
+  evening (the rest 503 "high demand" or no answer in 30 seconds).
+  `gemini-4-hydrogen`, free of charge on Google's pricing page, is added last:
+  it answered four checks of six. `gemini-helium` answered 503 to every check
+  and is not added. The lite models still lead `auto`. Python and Node.
+
 ## [0.7.3] - 2026-12-22
 
 ### Changed

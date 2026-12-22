@@ -324,7 +324,11 @@ def test_paid_only_providers_are_never_suggested(monkeypatch):
 def test_builtin_lists_lead_with_models_that_answered_on_2026_12_07():
     from freelm import NIM, ZAI, CloudflareWorkersAI, GoogleAIStudio, Kilo, OpenRouter
 
-    assert GoogleAIStudio("k").resolve_models("chat:large")[0] == "gemini-3.6-flash"
+    # 2026-12-22: gemini-3-flash-preview answered every check while 3.6-flash answered one in five
+    large = GoogleAIStudio("k").resolve_models("chat:large")
+    assert large[:2] == ["gemini-3-flash-preview", "gemini-3.6-flash"] and large[-1] == "gemini-4-hydrogen"
+    assert GoogleAIStudio("k").resolve_models("auto")[0] == "gemini-3.5-flash-lite"
+    assert "gemini-helium" not in [m.id for m in GoogleAIStudio.DEFAULT_MODELS]  # 503 on every check
     assert "gemini-3.7-flash" not in [m.id for m in GoogleAIStudio.DEFAULT_MODELS]
     assert NIM("k").resolve_models("auto")[0] == "nvidia/nemotron-3.5-bolt-e4b"
     assert ZAI("k").resolve_models("auto")[0] == "glm-4.5-flash"
