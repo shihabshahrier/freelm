@@ -16,9 +16,12 @@ class Cerebras(Provider):
     name = "cerebras"
     base_url = "https://api.cerebras.ai/v1"
 
-    # Free tier (verified 2026-06): ~30 RPM, 1,000,000 tokens/day, context
-    # capped at 8,192 (up to 128K on request). It is token-limited, not
-    # request/day-limited, so rpd is None and we only pace rpm.
+    # Trial limits are per model (inference-docs.cerebras.ai/support/rate-limits,
+    # read 2026-12-22; not checked with a live key): gpt-oss-120b 5 RPM,
+    # inkling-2-small 15, qwen-3.8-27b 300, each with its own token limits. One
+    # key-wide pace cannot fit all three, so it stays at 30 and a 429 is read as
+    # that model's limit (rate_limit_scope below): gpt-oss-120b past its 5 a
+    # minute rests alone and the key goes on serving the other models.
     TIERS: Dict[str, Dict[str, Any]] = {
         "free": {"rpm": 30, "rpd": None},
     }
@@ -33,3 +36,8 @@ class Cerebras(Provider):
     def __init__(self, keys, **kw):
         kw.setdefault("discover", not kw.get("models"))  # an explicit models= list wins
         super().__init__(keys, **kw)
+
+    def rate_limit_scope(self, body: str) -> str:
+        # Cerebras limits (requests and tokens, per minute, hour and day) apply
+        # per model, so a 429 on one model leaves the others usable on the key.
+        return "model"

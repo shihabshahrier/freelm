@@ -1,3 +1,4 @@
+import { ErrorScope } from "../errors.js";
 import { modelSpec, ModelSpec } from "../registry.js";
 import { Provider, ProviderOptions, TierLimit } from "./base.js";
 
@@ -9,6 +10,12 @@ import { Provider, ProviderOptions, TierLimit } from "./base.js";
 export class Cerebras extends Provider {
   static providerName = "cerebras";
   static baseUrl = "https://api.cerebras.ai/v1";
+  // Trial limits are per model (inference-docs.cerebras.ai/support/rate-limits,
+  // read 2026-12-22; not checked with a live key): gpt-oss-120b 5 RPM,
+  // inkling-2-small 15, qwen-3.8-27b 300, each with its own token limits. One
+  // key-wide pace cannot fit all three, so it stays at 30 and a 429 is read as
+  // that model's limit (rateLimitScope below): gpt-oss-120b past its 5 a minute
+  // rests alone and the key goes on serving the other models.
   static tiers: Record<string, TierLimit> = {
     free: { rpm: 30, rpd: null },
   };
@@ -21,5 +28,11 @@ export class Cerebras extends Provider {
 
   constructor(keys: string | string[], opts: ProviderOptions = {}) {
     super(keys, { discover: !opts.models, ...opts });
+  }
+
+  /** Cerebras limits (requests and tokens, per minute, hour and day) apply per
+   * model, so a 429 on one model leaves the others usable on the key. */
+  rateLimitScope(_body: string): ErrorScope {
+    return "model";
   }
 }

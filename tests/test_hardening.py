@@ -100,6 +100,35 @@ def test_402_naming_the_model_benches_model_not_key():
 
 
 @respx.mock
+def test_cerebras_429_benches_the_model_not_the_key():
+    # gpt-oss-120b allows 5 requests a minute on the trial and qwen-3.8-27b 300:
+    # the first one running out must not take the key's other models with it
+    route = respx.post(CEREBRAS_URL).mock(
+        side_effect=lambda req: httpx.Response(429, headers={"retry-after": "12"}, text='{"message":"Requests per minute limit exceeded"}')
+        if json.loads(req.content)["model"] == "gpt-oss-120b"
+        else httpx.Response(200, json=ok_payload("other-model"))
+    )
+    c = Cerebras("csk-test", discover=False, models=[ModelSpec("gpt-oss-120b", ("chat",)), ModelSpec("qwen", ("chat",))])
+    assert c.rate_limit_scope("") == "model"
+    with FreeLLM([c]) as llm:
+        assert llm.chat("hi").text == "other-model"
+        assert llm.chat("hi").text == "other-model"
+    assert c.keys[0].disabled is False
+    assert [json.loads(x.request.content)["model"] for x in route.calls] == ["gpt-oss-120b", "qwen", "qwen"]
+
+
+def test_groq_keeps_no_key_wide_daily_cap():
+    # 10 requests a minute and 100 a day per model on 2026-12-22. Both are per
+    # model: the key is paced at the three built-in chat models' 10 each and
+    # carries no daily cap of its own (it counted 1,000, which no model allows).
+    g = Groq("gsk_test", discover=False)
+    assert (g.rpm, g.rpd) == (30, None)
+    assert g.keys[0].bucket.rate_per_min == 30 and g.keys[0].rpd is None
+    assert g.rate_limit_scope("") == "model"  # what makes a per-model limit safe to meet
+    assert Groq("gsk_test", discover=False, rpm=10).rpm == 10  # your own figure still wins
+
+
+@respx.mock
 def test_402_account_wide_still_disables_key():
     respx.post(CEREBRAS_URL).mock(return_value=httpx.Response(402, text='{"message":"Payment required"}'))
     c = Cerebras("csk-test", discover=False)
