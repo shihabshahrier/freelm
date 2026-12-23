@@ -9,8 +9,11 @@ from ._breaker import CircuitBreaker
 from ._ratelimit import TokenBucket
 
 DAY = 86400.0
-# the wall clock, under a name tests can replace
-_wall_clock = time.time
+
+
+def _wall_clock() -> float:
+    """The wall clock, under a name tests can replace."""
+    return time.time()
 # Placeholder "key" for keyless providers (no Authorization header is sent).
 ANONYMOUS = "anonymous"
 # stand-in for "unlimited" daily quota so it ranks high but stays finite/comparable
@@ -34,6 +37,7 @@ class KeyState:
     # when the provider starts a new day: "rolling" (24 hours after the first
     # request counted) or "utc" (at 00:00 UTC)
     daily_reset: str = "rolling"
+    rpd_day: int = -1                   # "utc" only: the UTC day number the count belongs to
     cooldown_until: float = 0.0
     disabled: bool = False              # hard-off after auth failure
     disabled_since_wall: float = 0.0    # wall-clock ts it was disabled (persistence TTL)
@@ -61,20 +65,49 @@ class KeyState:
         return self.model_wait(model, now) == 0.0
 
     # -- daily window ----------------------------------------------------
-    def next_daily_reset(self, now: float) -> float:
-        """Monotonic ts at which a daily count that starts now is over."""
-        if self.daily_reset == "utc":
-            return now + seconds_to_utc_midnight()
-        return now + DAY
-
     def _roll_daily(self, now: float) -> None:
         if self.rpd is None:
             return
+        if self.daily_reset == "utc":
+            # Follow the wall clock's day, read again on every call: a
+            # monotonic deadline set once runs late after the machine sleeps.
+            day = int(_wall_clock() // DAY)
+            if self.rpd_day != day:
+                if self.rpd_day >= 0:
+                    self.rpd_used = 0
+                self.rpd_day = day
+            self.rpd_reset = now + seconds_to_utc_midnight()
+            return
         if self.rpd_reset == 0.0:
-            self.rpd_reset = self.next_daily_reset(now)
+            self.rpd_reset = now + DAY
         elif now >= self.rpd_reset:
             self.rpd_used = 0
-            self.rpd_reset = self.next_daily_reset(now)
+            self.rpd_reset = now + DAY
+
+    # -- the daily count in the state file ---------------------------------
+    def daily_reset_wall(self, now: float, wall: float) -> float:
+        """Wall-clock ts at which the current count ends; 0 when there is none."""
+        self._roll_daily(now)
+        if self.daily_reset == "utc":
+            return (self.rpd_day + 1) * DAY if self.rpd_day >= 0 else 0.0
+        return wall + (self.rpd_reset - now) if self.rpd_reset > 0 else 0.0
+
+    def restore_daily(self, used: int, reset_wall: float, now: float, wall: float) -> None:
+        """Take up a saved count if the day it belongs to is still running."""
+        if reset_wall <= wall:
+            return
+        if self.daily_reset == "utc":
+            today = int(wall // DAY)
+            # A window saved by 0.7.4 ran 24 hours from first use. One that
+            # began before today's 00:00 UTC counts yesterday's requests.
+            if reset_wall - DAY < today * DAY - 1.0:
+                return
+            self.rpd_used = used
+            self.rpd_day = today
+            self.rpd_reset = now + ((today + 1) * DAY - wall)
+            return
+        self.rpd_used = used
+        self.rpd_reset = now + (reset_wall - wall)
 
     # -- gating ----------------------------------------------------------
     def ready(self, now: float) -> bool:

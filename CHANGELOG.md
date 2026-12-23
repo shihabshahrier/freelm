@@ -10,10 +10,12 @@ All notable changes to `freelm` are documented here. Format follows
   day as 24 hours from the first request, so a key that spent its 50 free
   requests late in the UTC day stayed out of use for most of the next one,
   after OpenRouter had already given the quota back. The count now follows
-  the UTC day, the reset time OpenRouter's own 429 names. A count saved by
-  an earlier version (`persist=True`) ends at the next 00:00 UTC at the
-  latest. Requesty, the other provider with a daily count, keeps the
-  24-hour window: we have not confirmed when its day starts. Python and Node.
+  the UTC day, the reset time OpenRouter's own 429 names, and reads the
+  wall clock on every check, so it stays right after the machine sleeps.
+  A count saved by an earlier version (`persist=True`) is kept only if it
+  began in the current UTC day. Requesty, the other provider with a daily
+  count, keeps the 24-hour window: we have not confirmed when its day
+  starts. Python and Node.
 - **A provider with every model benched says when one returns.** After
   per-model 429s (Groq, Gemini, Cerebras) the error text read "no usable
   model (all benched)" with no time; it now ends with the seconds until
@@ -24,19 +26,25 @@ All notable changes to `freelm` are documented here. Format follows
 - **`health()` lists benched models.** Each row has a new `benched` field:
   model id to seconds left, for the models that key cannot use right now.
   `ready` still describes the key alone, so a key can be ready with models
-  benched. `freelm health` prints the list. Python and Node.
+  benched. `freelm health` prints the list, and `GET /health` on
+  `freelm serve` returns it. Python and Node.
 
 ### Changed
 - **Printed text.** `freelm doctor`, `freelm health`, `freelm serve` and a
   few error messages used a long dash as a separator; they now use a colon,
-  a semicolon or a comma. If you match on this text, the affected lines are
-  the doctor header and summary (`...; ready: google`), `key rejected (401):
-  ...; get a new free key: ...`, `disabled (auth:401, key invalid/expired?)`
-  and the `freelm serve` start-up line. Python and Node.
+  a semicolon, a comma or a full stop. If you match on this text, the
+  affected lines are: the doctor header and summary (`...; ready: google`);
+  `key rejected (401): ...; get a new free key: ...`; the provider status
+  `disabled (auth:401, key invalid/expired?)` and its `out of credits/quota`
+  form; the `freelm health` footer; the `freelm serve` start-up line and its
+  warning about listening beyond localhost; the notice that no keys were
+  found; the "not a free model" and Cloudflare account id errors; and, in
+  Node, the first line of `--help` and the error for a runtime without
+  `node:http`. Python and Node.
 - **README.** NVIDIA NIM is described as a no-cost trial for testing and
   evaluation, which is what NVIDIA's terms allow; the Cloudflare token needs
-  two permissions (Workers AI Read and Workers AI Edit); Mistral's API has
-  needed a paying account since 2026-11-25.
+  two permissions (Workers AI Read and Workers AI Edit); public reports date
+  Mistral's change to a paid API to 2026-11-25.
 
 ## [0.7.4] - 2026-12-22
 

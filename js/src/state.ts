@@ -58,14 +58,8 @@ export class StateStore {
         const id = keyId(p.name, k.key);
         const e = id ? data[id] : null;
         if (!e || typeof e !== "object") continue;
-        const rr = num(e.rpd_reset_wall);
-        if (rr > wall) {
-          // same daily window as when saved -> keep its count (else a new day)
-          k.rpdUsed = Math.trunc(num(e.rpd_used));
-          // never later than the provider's own reset: a count saved under a
-          // 24-hour window must not outlive a UTC day
-          k.rpdReset = Math.min(nowMono + (rr - wall), k.nextDailyReset(nowMono));
-        }
+        // same day as when saved -> keep its count (else a new day)
+        k.restoreDaily(Math.trunc(num(e.rpd_used)), num(e.rpd_reset_wall), nowMono, wall);
         const cu = num(e.cooldown_until_wall);
         if (cu > wall) k.cooldownUntil = nowMono + (cu - wall);
         const since = num(e.disabled_since_wall) || wall;
@@ -98,9 +92,10 @@ export class StateStore {
           since = k.disabledSinceWall || inherited || wall;
           k.disabledSinceWall = since;
         }
+        const resetWall = k.dailyResetWall(nowMono, wall); // rolls the day, so the count below is current
         data[id] = {
           rpd_used: k.rpdUsed,
-          rpd_reset_wall: k.rpdReset > 0 ? wall + (k.rpdReset - nowMono) : 0,
+          rpd_reset_wall: resetWall,
           cooldown_until_wall: k.cooldownUntil > nowMono ? wall + (k.cooldownUntil - nowMono) : 0,
           disabled: k.disabled,
           disabled_since_wall: since,

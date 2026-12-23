@@ -20,9 +20,9 @@ import hashlib
 import json
 import os
 import tempfile
-import time
 from typing import Any, Dict, List, Optional
 
+from . import _keys
 from ._cache import cache_dir
 
 DISABLED_TTL = 86400.0
@@ -55,18 +55,14 @@ class StateStore:
         data = self._read()
         if not data:
             return
-        wall = time.time()
+        wall = _keys._wall_clock()
         for p in providers:
             for k in p.keys:
                 e = data.get(_key_id(p.name, k.key))
                 if not isinstance(e, dict):
                     continue
-                rr = _num(e.get("rpd_reset_wall"))
-                if rr > wall:  # same daily window as when saved -> keep its count
-                    k.rpd_used = int(_num(e.get("rpd_used")))
-                    # never later than the provider's own reset: a count saved
-                    # under a 24-hour window must not outlive a UTC day
-                    k.rpd_reset = min(now_mono + (rr - wall), k.next_daily_reset(now_mono))
+                # same day as when saved -> keep its count
+                k.restore_daily(int(_num(e.get("rpd_used"))), _num(e.get("rpd_reset_wall")), now_mono, wall)
                 cu = _num(e.get("cooldown_until_wall"))
                 if cu > wall:
                     k.cooldown_until = now_mono + (cu - wall)
@@ -82,7 +78,7 @@ class StateStore:
     def save(self, providers: List[Any], now_mono: float) -> None:
         # merge over existing entries so other processes/providers aren't clobbered
         data = self._read()
-        wall = time.time()
+        wall = _keys._wall_clock()
         for p in providers:
             for k in p.keys:
                 kid = _key_id(p.name, k.key)
@@ -94,9 +90,10 @@ class StateStore:
                         inherited = 0.0  # another process' expired disable — this one is new
                     since = getattr(k, "disabled_since_wall", 0.0) or inherited or wall
                     k.disabled_since_wall = since
+                reset_wall = k.daily_reset_wall(now_mono, wall)  # rolls the day, so the count below is current
                 data[kid] = {
                     "rpd_used": k.rpd_used,
-                    "rpd_reset_wall": wall + (k.rpd_reset - now_mono) if k.rpd_reset > 0 else 0,
+                    "rpd_reset_wall": reset_wall,
                     "cooldown_until_wall": wall + (k.cooldown_until - now_mono) if k.cooldown_until > now_mono else 0,
                     "disabled": k.disabled,
                     "disabled_since_wall": since,

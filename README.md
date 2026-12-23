@@ -281,7 +281,7 @@ and `freelm doctor` tells you what works right now. The built-in model lists wer
   provider full of throttled or dead models can't stall the call.
 - **Quota guard:** per-key requests/minute bucket + daily counter; keys predicted to be exhausted are skipped.
 - **Errors that explain themselves:** when everything fails, `NoProvidersAvailable` says why per provider
-  (`openrouter: disabled (auth:401 — key invalid/expired?) | google: cooling down ~30s ...`).
+  (`openrouter: disabled (auth:401, key invalid/expired?) | google: cooling down ~30s ...`).
 
 ## Choosing models
 

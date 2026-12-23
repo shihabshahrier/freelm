@@ -21,6 +21,7 @@ from freelm import (
     ModelSpec,
     NoProvidersAvailable,
     OpenRouter,
+    Requesty,
 )
 from freelm._state import DISABLED_TTL, StateStore
 from freelm.discovery import _size_tags, to_specs
@@ -177,12 +178,13 @@ def test_reprs_never_contain_raw_keys():
 
 def test_state_expired_daily_window_resets_counter(tmp_path):
     store = StateStore(str(tmp_path / "state.json"))
-    p = OpenRouter("sk-or-abc", discover=False)
+    # Requesty: a 24-hour window (OpenRouter follows the UTC day, see test_state.py)
+    p = Requesty("rq-abc", discover=False)
     k = p.keys[0]
     k.rpd_used = 50
     k.rpd_reset = 10.0  # window already over by the time we save
     store.save([p], now_mono=20.0)
-    p2 = OpenRouter("sk-or-abc", discover=False)
+    p2 = Requesty("rq-abc", discover=False)
     store.load_into([p2], 0.0)
     assert p2.keys[0].rpd_used == 0  # a new day, not another 24h of "exhausted"
 

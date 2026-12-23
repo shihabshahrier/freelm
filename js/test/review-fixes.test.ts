@@ -173,7 +173,10 @@ describe("server", () => {
   it("/health uses the same snake_case fields as the Python server", async () => {
     const port = await start(new FreeLLM([new OpenRouter("k", { discover: false })]));
     const r = JSON.parse((await raw(port, "GET", "/health", {})).text);
-    expect(Object.keys(r.keys[0])).toEqual(expect.arrayContaining(["rpd_used", "last_error", "ewma_latency_ms"]));
+    // the exact field list of Python's health(), so a field added there cannot be dropped here
+    expect(Object.keys(r.keys[0]).sort()).toEqual(
+      ["benched", "breaker", "disabled", "ewma_latency_ms", "key", "last_error", "provider", "ready", "rpd", "rpd_used", "tier"],
+    );
   });
 
   it("a busy port surfaces EADDRINUSE", async () => {

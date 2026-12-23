@@ -73,54 +73,117 @@ def test_client_persist_survives_restart(tmp_path):
 
 
 # -- 0.7.5: the daily count follows the provider's own day ---------------------
-def _half_hour_before_utc_midnight():
-    return 1_800_000_000 - (1_800_000_000 % 86400) + 86400 - 1800
+MIDNIGHT = 1_800_000_000 - (1_800_000_000 % 86400) + 86400  # a 00:00 UTC
 
 
-def test_openrouter_daily_count_starts_over_at_utc_midnight(monkeypatch):
+class _Wall:
+    """A wall clock the test moves by hand."""
+
+    def __init__(self, t):
+        self.t = float(t)
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def wall(monkeypatch):
     from freelm import _keys
 
-    monkeypatch.setattr(_keys, "_wall_clock", _half_hour_before_utc_midnight)
+    w = _Wall(MIDNIGHT - 1800)
+    monkeypatch.setattr(_keys, "_wall_clock", w)
+    return w
+
+
+def test_openrouter_daily_count_starts_over_at_utc_midnight(wall):
     k = OpenRouter("sk-or-abc", discover=False).keys[0]
     assert k.daily_reset == "utc"
     now = 1000.0
     assert k.ready(now)
-    k.rpd_used = k.rpd  # the day's 50 are spent
+    k.rpd_used = k.rpd  # the day's 50 are spent, half an hour before 00:00 UTC
     assert not k.ready(now)
     assert k.wait_time(now) == pytest.approx(1800.0)
+    wall.t += 1799
     assert not k.ready(now + 1799)
+    wall.t += 2
     assert k.ready(now + 1801)  # 00:00 UTC has passed, not 24 hours
+    assert k.rpd_used == 0
+    k.rpd_used = k.rpd  # the new day's count lasts until the next 00:00 UTC
+    assert k.wait_time(now + 1801) == pytest.approx(86399.0)
+
+
+def test_utc_count_follows_the_wall_clock_through_a_sleep(wall):
+    # a suspended machine: the monotonic clock stood still, the wall clock did not
+    k = OpenRouter("sk-or-abc", discover=False).keys[0]
+    now = 1000.0
+    assert k.ready(now)
+    k.rpd_used = k.rpd
+    assert not k.ready(now)
+    wall.t = MIDNIGHT + 8 * 3600
+    assert k.ready(now + 60)
     assert k.rpd_used == 0
 
 
-def test_other_daily_caps_still_run_24_hours_from_first_use(monkeypatch):
-    from freelm import Requesty, _keys
+def test_other_daily_caps_still_run_24_hours_from_first_use(wall):
+    from freelm import Requesty
 
-    monkeypatch.setattr(_keys, "_wall_clock", _half_hour_before_utc_midnight)
     k = Requesty("rq-abc", discover=False).keys[0]
     assert k.daily_reset == "rolling"
     now = 1000.0
     assert k.ready(now)
     k.rpd_used = k.rpd
     assert k.wait_time(now) == pytest.approx(86400.0)
+    wall.t += 1801
     assert not k.ready(now + 1801)
 
 
-def test_saved_count_never_outlives_the_utc_day(tmp_path):
-    import time
-
-    from freelm import _keys
+def _state_file(tmp_path, rpd_reset_wall):
     from freelm._state import _key_id
 
-    # a 0.7.4 state file: the window was 24 hours from first use
     f = tmp_path / "state.json"
-    kid = _key_id("openrouter", "sk-or-abc")
-    f.write_text(json.dumps({kid: {"rpd_used": 50, "rpd_reset_wall": time.time() + 86400 - 10}}))
+    f.write_text(json.dumps({_key_id("openrouter", "sk-or-abc"): {"rpd_used": 50, "rpd_reset_wall": rpd_reset_wall}}))
+    return StateStore(str(f))
+
+
+def test_saved_count_from_yesterdays_utc_day_is_dropped(tmp_path, wall):
+    # a 0.7.4 state file: 24 hours from first use, begun at 22:00 UTC yesterday
+    wall.t = MIDNIGHT + 3600
     p = OpenRouter("sk-or-abc", discover=False)
-    StateStore(str(f)).load_into([p], 5.0)
+    _state_file(tmp_path, MIDNIGHT + 22 * 3600).load_into([p], 5.0)
+    assert p.keys[0].rpd_used == 0
+    assert p.keys[0].ready(5.0)
+
+
+def test_saved_count_from_today_is_kept_until_utc_midnight(tmp_path, wall):
+    # a 0.7.4 state file whose 24 hours began at 00:30 UTC today
+    wall.t = MIDNIGHT + 3600
+    p = OpenRouter("sk-or-abc", discover=False)
+    _state_file(tmp_path, MIDNIGHT + 1800 + 86400).load_into([p], 5.0)
     k = p.keys[0]
     assert k.rpd_used == 50
-    assert k.rpd_reset - 5.0 <= _keys.seconds_to_utc_midnight() + 1
+    assert not k.ready(5.0)
+    assert k.wait_time(5.0) == pytest.approx(23 * 3600.0)  # 00:00 UTC, not 00:30
+
+
+def test_utc_count_roundtrips_within_the_day_only(tmp_path, wall):
+    wall.t = MIDNIGHT + 3600
+    store = StateStore(str(tmp_path / "state.json"))
+    p = OpenRouter("sk-or-abc", discover=False)
+    assert p.keys[0].ready(100.0)
+    p.keys[0].rpd_used = 7
+    store.save([p], 100.0)
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert [e["rpd_reset_wall"] for e in saved.values()] == [MIDNIGHT + 86400]
+
+    wall.t += 3600  # later the same UTC day
+    p2 = OpenRouter("sk-or-abc", discover=False)
+    store.load_into([p2], 5.0)
+    assert p2.keys[0].rpd_used == 7
+
+    wall.t = MIDNIGHT + 86400 + 60  # the next UTC day
+    p3 = OpenRouter("sk-or-abc", discover=False)
+    store.load_into([p3], 5.0)
+    assert p3.keys[0].rpd_used == 0
 
 
 # -- 0.7.5: a key whose models are all benched says so, with a time -----------

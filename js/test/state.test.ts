@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { providerStatus } from "../src/engine.js";
 import { FreeLLM, Groq, OpenRouter, Requesty, StateStore } from "../src/index.js";
-import { secondsToUtcMidnight } from "../src/keys.js";
 import { modelSpec } from "../src/registry.js";
 import { keyId } from "../src/state.js";
 
@@ -75,28 +74,62 @@ it("client persist=true survives a restart", async () => {
 });
 
 // -- 0.7.5: the daily count follows the provider's own day ---------------------
-const HALF_HOUR_BEFORE_UTC_MIDNIGHT = (1_800_000_000 - (1_800_000_000 % 86400) + 86400 - 1800) * 1000;
+const MIDNIGHT = 1_800_000_000 - (1_800_000_000 % 86400) + 86400; // a 00:00 UTC
+
+/** A wall clock the test moves by hand (seconds). */
+function fakeWall(t: number) {
+  const w = { t };
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => w.t * 1000);
+  return { w, restore: () => spy.mockRestore() };
+}
+
+function stateFile(rpdResetWall: number): StateStore {
+  const f = join(mkdtempSync(join(tmpdir(), "freelm-state-")), "state.json");
+  writeFileSync(f, JSON.stringify({ [keyId("openrouter", "sk-or-abc")!]: { rpd_used: 50, rpd_reset_wall: rpdResetWall } }));
+  return new StateStore(f);
+}
 
 it("OpenRouter's daily count starts over at 00:00 UTC", () => {
-  const spy = vi.spyOn(Date, "now").mockReturnValue(HALF_HOUR_BEFORE_UTC_MIDNIGHT);
+  const { w, restore } = fakeWall(MIDNIGHT - 1800);
   try {
     const k = new OpenRouter("sk-or-abc", { discover: false }).keys[0];
     expect(k.dailyReset).toBe("utc");
     const now = 1000;
     expect(k.ready(now)).toBe(true);
-    k.rpdUsed = k.rpd!; // the day's 50 are spent
+    k.rpdUsed = k.rpd!; // the day's 50 are spent, half an hour before 00:00 UTC
     expect(k.ready(now)).toBe(false);
     expect(k.waitTime(now)).toBeCloseTo(1800, 3);
+    w.t += 1799;
     expect(k.ready(now + 1799)).toBe(false);
+    w.t += 2;
     expect(k.ready(now + 1801)).toBe(true); // 00:00 UTC has passed, not 24 hours
     expect(k.rpdUsed).toBe(0);
+    k.rpdUsed = k.rpd!; // the new day's count lasts until the next 00:00 UTC
+    expect(k.waitTime(now + 1801)).toBeCloseTo(86399, 3);
   } finally {
-    spy.mockRestore();
+    restore();
+  }
+});
+
+it("the UTC count follows the wall clock through a sleep", () => {
+  // a suspended machine: the monotonic clock stood still, the wall clock did not
+  const { w, restore } = fakeWall(MIDNIGHT - 1800);
+  try {
+    const k = new OpenRouter("sk-or-abc", { discover: false }).keys[0];
+    const now = 1000;
+    expect(k.ready(now)).toBe(true);
+    k.rpdUsed = k.rpd!;
+    expect(k.ready(now)).toBe(false);
+    w.t = MIDNIGHT + 8 * 3600;
+    expect(k.ready(now + 60)).toBe(true);
+    expect(k.rpdUsed).toBe(0);
+  } finally {
+    restore();
   }
 });
 
 it("other daily caps still run 24 hours from first use", () => {
-  const spy = vi.spyOn(Date, "now").mockReturnValue(HALF_HOUR_BEFORE_UTC_MIDNIGHT);
+  const { w, restore } = fakeWall(MIDNIGHT - 1800);
   try {
     const k = new Requesty("rq-abc", { discover: false }).keys[0];
     expect(k.dailyReset).toBe("rolling");
@@ -104,23 +137,65 @@ it("other daily caps still run 24 hours from first use", () => {
     expect(k.ready(now)).toBe(true);
     k.rpdUsed = k.rpd!;
     expect(k.waitTime(now)).toBeCloseTo(86400, 3);
+    w.t += 1801;
     expect(k.ready(now + 1801)).toBe(false);
   } finally {
-    spy.mockRestore();
+    restore();
   }
 });
 
-it("a saved count never outlives the UTC day", () => {
-  // a 0.7.4 state file: the window was 24 hours from first use
-  const dir = mkdtempSync(join(tmpdir(), "freelm-state-"));
-  const f = join(dir, "state.json");
-  const id = keyId("openrouter", "sk-or-abc")!;
-  writeFileSync(f, JSON.stringify({ [id]: { rpd_used: 50, rpd_reset_wall: Date.now() / 1000 + 86400 - 10 } }));
-  const p = new OpenRouter("sk-or-abc", { discover: false });
-  new StateStore(f).loadInto([p], 5);
-  const k = p.keys[0];
-  expect(k.rpdUsed).toBe(50);
-  expect(k.rpdReset - 5).toBeLessThanOrEqual(secondsToUtcMidnight() + 1);
+it("a saved count from yesterday's UTC day is dropped", () => {
+  // a 0.7.4 state file: 24 hours from first use, begun at 22:00 UTC yesterday
+  const { restore } = fakeWall(MIDNIGHT + 3600);
+  try {
+    const p = new OpenRouter("sk-or-abc", { discover: false });
+    stateFile(MIDNIGHT + 22 * 3600).loadInto([p], 5);
+    expect(p.keys[0].rpdUsed).toBe(0);
+    expect(p.keys[0].ready(5)).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+it("a saved count from today is kept until 00:00 UTC", () => {
+  // a 0.7.4 state file whose 24 hours began at 00:30 UTC today
+  const { restore } = fakeWall(MIDNIGHT + 3600);
+  try {
+    const p = new OpenRouter("sk-or-abc", { discover: false });
+    stateFile(MIDNIGHT + 1800 + 86400).loadInto([p], 5);
+    const k = p.keys[0];
+    expect(k.rpdUsed).toBe(50);
+    expect(k.ready(5)).toBe(false);
+    expect(k.waitTime(5)).toBeCloseTo(23 * 3600, 3); // 00:00 UTC, not 00:30
+  } finally {
+    restore();
+  }
+});
+
+it("a UTC count roundtrips within the day only", () => {
+  const { w, restore } = fakeWall(MIDNIGHT + 3600);
+  try {
+    const f = join(mkdtempSync(join(tmpdir(), "freelm-state-")), "state.json");
+    const store = new StateStore(f);
+    const p = new OpenRouter("sk-or-abc", { discover: false });
+    expect(p.keys[0].ready(100)).toBe(true);
+    p.keys[0].rpdUsed = 7;
+    store.save([p], 100);
+    const saved = JSON.parse(readFileSync(f, "utf8"));
+    expect(Object.values(saved).map((e: any) => e.rpd_reset_wall)).toEqual([MIDNIGHT + 86400]);
+
+    w.t += 3600; // later the same UTC day
+    const p2 = new OpenRouter("sk-or-abc", { discover: false });
+    store.loadInto([p2], 5);
+    expect(p2.keys[0].rpdUsed).toBe(7);
+
+    w.t = MIDNIGHT + 86400 + 60; // the next UTC day
+    const p3 = new OpenRouter("sk-or-abc", { discover: false });
+    store.loadInto([p3], 5);
+    expect(p3.keys[0].rpdUsed).toBe(0);
+  } finally {
+    restore();
+  }
 });
 
 // -- 0.7.5: a key whose models are all benched says so, with a time -----------

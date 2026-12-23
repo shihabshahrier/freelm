@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -142,7 +143,7 @@ def _cmd_health(_args: argparse.Namespace) -> int:
 
     with FreeLLM.from_env(keyless=_keyless()) as llm:
         for row in llm.health():
-            benched = ", ".join(f"{m} {round(s)}s" for m, s in row["benched"].items())
+            benched = ", ".join(f"{m} {math.ceil(s)}s" for m, s in row["benched"].items())
             print(
                 f"{row['provider']:11} {row['key']:18} ready={str(row['ready']):5} "
                 f"breaker={row['breaker']:9} rpd={row['rpd_used']}/{row['rpd'] or '-'} "

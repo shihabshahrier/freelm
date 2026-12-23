@@ -110,7 +110,7 @@ function cmdHealth(argv: string[]): number {
   const llm = new FreeLLM(providersFromEnv(keyless()));
   for (const row of llm.health()) {
     const benched = Object.entries(row.benched as Record<string, number>)
-      .map(([m, s]) => `${m} ${Math.round(s)}s`)
+      .map(([m, s]) => `${m} ${Math.ceil(s)}s`)
       .join(", ");
     process.stdout.write(
       `${String(row.provider).padEnd(11)} ${String(row.key).padEnd(18)} ready=${String(row.ready).padEnd(5)} ` +

@@ -23,6 +23,8 @@ export class KeyState {
   rpdUsed = 0;
   rpdReset = 0;
   dailyReset: DailyReset = "rolling";
+  /** "utc" only: the UTC day number the count belongs to. */
+  rpdDay = -1;
   cooldownUntil = 0;
   disabled = false;
   disabledSinceWall = 0; // wall-clock ts it was disabled (persistence TTL)
@@ -35,18 +37,48 @@ export class KeyState {
 
   constructor(public key: string, public tier = "free") {}
 
-  /** Monotonic ts at which a daily count that starts now is over. */
-  nextDailyReset(now: number): number {
-    return now + (this.dailyReset === "utc" ? secondsToUtcMidnight() : DAY);
-  }
-
   private rollDaily(now: number): void {
     if (this.rpd === null) return;
-    if (this.rpdReset === 0) this.rpdReset = this.nextDailyReset(now);
+    if (this.dailyReset === "utc") {
+      // Follow the wall clock's day, read again on every call: a monotonic
+      // deadline set once runs late after the machine sleeps.
+      const day = Math.floor(wallS() / DAY);
+      if (this.rpdDay !== day) {
+        if (this.rpdDay >= 0) this.rpdUsed = 0;
+        this.rpdDay = day;
+      }
+      this.rpdReset = now + secondsToUtcMidnight();
+      return;
+    }
+    if (this.rpdReset === 0) this.rpdReset = now + DAY;
     else if (now >= this.rpdReset) {
       this.rpdUsed = 0;
-      this.rpdReset = this.nextDailyReset(now);
+      this.rpdReset = now + DAY;
     }
+  }
+
+  /** Wall-clock ts at which the current count ends; 0 when there is none (state file). */
+  dailyResetWall(now: number, wall: number): number {
+    this.rollDaily(now);
+    if (this.dailyReset === "utc") return this.rpdDay >= 0 ? (this.rpdDay + 1) * DAY : 0;
+    return this.rpdReset > 0 ? wall + (this.rpdReset - now) : 0;
+  }
+
+  /** Take up a saved count if the day it belongs to is still running. */
+  restoreDaily(used: number, resetWall: number, now: number, wall: number): void {
+    if (!(resetWall > wall)) return;
+    if (this.dailyReset === "utc") {
+      const today = Math.floor(wall / DAY);
+      // A window saved by 0.7.4 ran 24 hours from first use. One that began
+      // before today's 00:00 UTC counts yesterday's requests.
+      if (resetWall - DAY < today * DAY - 1) return;
+      this.rpdUsed = used;
+      this.rpdDay = today;
+      this.rpdReset = now + ((today + 1) * DAY - wall);
+      return;
+    }
+    this.rpdUsed = used;
+    this.rpdReset = now + (resetWall - wall);
   }
 
   ready(now: number): boolean {

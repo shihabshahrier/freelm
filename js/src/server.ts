@@ -74,7 +74,8 @@ export function urlFor(host: string, port: number): string {
 function snakeHealth(rows: Record<string, any>[]): Record<string, any>[] {
   return rows.map((r) => ({
     provider: r.provider, key: r.key, tier: r.tier, ready: r.ready, disabled: r.disabled, breaker: r.breaker,
-    rpd_used: r.rpdUsed, rpd: r.rpd, last_error: r.lastError, ewma_latency_ms: r.ewmaLatencyMs,
+    rpd_used: r.rpdUsed, rpd: r.rpd, last_error: r.lastError, benched: r.benched,
+    ewma_latency_ms: r.ewmaLatencyMs,
   }));
 }
 
