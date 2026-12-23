@@ -2,7 +2,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { FreeLLM, OpenRouter, StateStore } from "../src/index.js";
+import { providerStatus } from "../src/engine.js";
+import { FreeLLM, Groq, OpenRouter, Requesty, StateStore } from "../src/index.js";
+import { secondsToUtcMidnight } from "../src/keys.js";
+import { modelSpec } from "../src/registry.js";
+import { keyId } from "../src/state.js";
 
 const OK = JSON.stringify({
   id: "x",
@@ -68,4 +72,73 @@ it("client persist=true survives a restart", async () => {
 
   const llm2 = new FreeLLM([new OpenRouter("sk-or-x", { discover: false })], { persist: true });
   expect(llm2.providers[0].keys[0].rpdUsed).toBe(used);
+});
+
+// -- 0.7.5: the daily count follows the provider's own day ---------------------
+const HALF_HOUR_BEFORE_UTC_MIDNIGHT = (1_800_000_000 - (1_800_000_000 % 86400) + 86400 - 1800) * 1000;
+
+it("OpenRouter's daily count starts over at 00:00 UTC", () => {
+  const spy = vi.spyOn(Date, "now").mockReturnValue(HALF_HOUR_BEFORE_UTC_MIDNIGHT);
+  try {
+    const k = new OpenRouter("sk-or-abc", { discover: false }).keys[0];
+    expect(k.dailyReset).toBe("utc");
+    const now = 1000;
+    expect(k.ready(now)).toBe(true);
+    k.rpdUsed = k.rpd!; // the day's 50 are spent
+    expect(k.ready(now)).toBe(false);
+    expect(k.waitTime(now)).toBeCloseTo(1800, 3);
+    expect(k.ready(now + 1799)).toBe(false);
+    expect(k.ready(now + 1801)).toBe(true); // 00:00 UTC has passed, not 24 hours
+    expect(k.rpdUsed).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("other daily caps still run 24 hours from first use", () => {
+  const spy = vi.spyOn(Date, "now").mockReturnValue(HALF_HOUR_BEFORE_UTC_MIDNIGHT);
+  try {
+    const k = new Requesty("rq-abc", { discover: false }).keys[0];
+    expect(k.dailyReset).toBe("rolling");
+    const now = 1000;
+    expect(k.ready(now)).toBe(true);
+    k.rpdUsed = k.rpd!;
+    expect(k.waitTime(now)).toBeCloseTo(86400, 3);
+    expect(k.ready(now + 1801)).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("a saved count never outlives the UTC day", () => {
+  // a 0.7.4 state file: the window was 24 hours from first use
+  const dir = mkdtempSync(join(tmpdir(), "freelm-state-"));
+  const f = join(dir, "state.json");
+  const id = keyId("openrouter", "sk-or-abc")!;
+  writeFileSync(f, JSON.stringify({ [id]: { rpd_used: 50, rpd_reset_wall: Date.now() / 1000 + 86400 - 10 } }));
+  const p = new OpenRouter("sk-or-abc", { discover: false });
+  new StateStore(f).loadInto([p], 5);
+  const k = p.keys[0];
+  expect(k.rpdUsed).toBe(50);
+  expect(k.rpdReset - 5).toBeLessThanOrEqual(secondsToUtcMidnight() + 1);
+});
+
+// -- 0.7.5: a key whose models are all benched says so, with a time -----------
+it("all models benched: the status line says when one returns", () => {
+  const p = new Groq("gsk-abc", { models: [modelSpec("m-a", ["chat"]), modelSpec("m-b", ["chat"])], discover: false });
+  const k = p.keys[0];
+  const now = 100;
+  k.benchModel("m-a", now + 45);
+  k.benchModel("m-b", now + 300);
+  expect(providerStatus([p], now)).toEqual(["groq: no usable model (all benched) ~45s"]);
+});
+
+it("health() lists benched models", () => {
+  const p = new Groq("gsk-abc", { models: [modelSpec("m-a", ["chat"]), modelSpec("m-b", ["chat"])], discover: false });
+  p.keys[0].benchModel("m-a", performance.now() / 1000 + 45);
+  const row = new FreeLLM([p]).health()[0];
+  expect(row.ready).toBe(true); // the key itself is fine
+  expect(Object.keys(row.benched)).toEqual(["m-a"]);
+  expect(row.benched["m-a"]).toBeGreaterThan(40);
+  expect(row.benched["m-a"]).toBeLessThanOrEqual(45);
 });

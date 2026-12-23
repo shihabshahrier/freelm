@@ -64,7 +64,9 @@ class StateStore:
                 rr = _num(e.get("rpd_reset_wall"))
                 if rr > wall:  # same daily window as when saved -> keep its count
                     k.rpd_used = int(_num(e.get("rpd_used")))
-                    k.rpd_reset = now_mono + (rr - wall)
+                    # never later than the provider's own reset: a count saved
+                    # under a 24-hour window must not outlive a UTC day
+                    k.rpd_reset = min(now_mono + (rr - wall), k.next_daily_reset(now_mono))
                 cu = _num(e.get("cooldown_until_wall"))
                 if cu > wall:
                     k.cooldown_until = now_mono + (cu - wall)

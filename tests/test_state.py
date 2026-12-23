@@ -70,3 +70,83 @@ def test_client_persist_survives_restart(tmp_path):
     llm2 = FreeLLM([OpenRouter("sk-or-x", discover=False)], persist=True)
     assert llm2.providers[0].keys[0].rpd_used == used
     llm2.close()
+
+
+# -- 0.7.5: the daily count follows the provider's own day ---------------------
+def _half_hour_before_utc_midnight():
+    return 1_800_000_000 - (1_800_000_000 % 86400) + 86400 - 1800
+
+
+def test_openrouter_daily_count_starts_over_at_utc_midnight(monkeypatch):
+    from freelm import _keys
+
+    monkeypatch.setattr(_keys, "_wall_clock", _half_hour_before_utc_midnight)
+    k = OpenRouter("sk-or-abc", discover=False).keys[0]
+    assert k.daily_reset == "utc"
+    now = 1000.0
+    assert k.ready(now)
+    k.rpd_used = k.rpd  # the day's 50 are spent
+    assert not k.ready(now)
+    assert k.wait_time(now) == pytest.approx(1800.0)
+    assert not k.ready(now + 1799)
+    assert k.ready(now + 1801)  # 00:00 UTC has passed, not 24 hours
+    assert k.rpd_used == 0
+
+
+def test_other_daily_caps_still_run_24_hours_from_first_use(monkeypatch):
+    from freelm import Requesty, _keys
+
+    monkeypatch.setattr(_keys, "_wall_clock", _half_hour_before_utc_midnight)
+    k = Requesty("rq-abc", discover=False).keys[0]
+    assert k.daily_reset == "rolling"
+    now = 1000.0
+    assert k.ready(now)
+    k.rpd_used = k.rpd
+    assert k.wait_time(now) == pytest.approx(86400.0)
+    assert not k.ready(now + 1801)
+
+
+def test_saved_count_never_outlives_the_utc_day(tmp_path):
+    import time
+
+    from freelm import _keys
+    from freelm._state import _key_id
+
+    # a 0.7.4 state file: the window was 24 hours from first use
+    f = tmp_path / "state.json"
+    kid = _key_id("openrouter", "sk-or-abc")
+    f.write_text(json.dumps({kid: {"rpd_used": 50, "rpd_reset_wall": time.time() + 86400 - 10}}))
+    p = OpenRouter("sk-or-abc", discover=False)
+    StateStore(str(f)).load_into([p], 5.0)
+    k = p.keys[0]
+    assert k.rpd_used == 50
+    assert k.rpd_reset - 5.0 <= _keys.seconds_to_utc_midnight() + 1
+
+
+# -- 0.7.5: a key whose models are all benched says so, with a time -----------
+def test_all_models_benched_reports_when_one_returns():
+    from freelm import Groq
+    from freelm._engine import provider_status
+    from freelm.registry import ModelSpec
+
+    p = Groq("gsk-abc", models=[ModelSpec("m-a", ("chat",)), ModelSpec("m-b", ("chat",))], discover=False)
+    k = p.keys[0]
+    now = 100.0
+    k.bench_model("m-a", now + 45)
+    k.bench_model("m-b", now + 300)
+    assert provider_status([p], now) == ["groq: no usable model (all benched) ~45s"]
+
+
+def test_health_lists_benched_models():
+    import time
+
+    from freelm import Groq
+    from freelm.registry import ModelSpec
+
+    p = Groq("gsk-abc", models=[ModelSpec("m-a", ("chat",)), ModelSpec("m-b", ("chat",))], discover=False)
+    p.keys[0].bench_model("m-a", time.monotonic() + 45)
+    with FreeLLM([p]) as llm:
+        row = llm.health()[0]
+    assert row["ready"] is True  # the key itself is fine
+    assert list(row["benched"]) == ["m-a"]
+    assert 40 < row["benched"]["m-a"] <= 45

@@ -3,6 +3,41 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.5] - 2026-12-23
+
+### Fixed
+- **OpenRouter's daily count starts over at 00:00 UTC.** freelm counted a
+  day as 24 hours from the first request, so a key that spent its 50 free
+  requests late in the UTC day stayed out of use for most of the next one,
+  after OpenRouter had already given the quota back. The count now follows
+  the UTC day, the reset time OpenRouter's own 429 names. A count saved by
+  an earlier version (`persist=True`) ends at the next 00:00 UTC at the
+  latest. Requesty, the other provider with a daily count, keeps the
+  24-hour window: we have not confirmed when its day starts. Python and Node.
+- **A provider with every model benched says when one returns.** After
+  per-model 429s (Groq, Gemini, Cerebras) the error text read "no usable
+  model (all benched)" with no time; it now ends with the seconds until
+  the first model is back, as the "cooling down" line already did. Python
+  and Node.
+
+### Added
+- **`health()` lists benched models.** Each row has a new `benched` field:
+  model id to seconds left, for the models that key cannot use right now.
+  `ready` still describes the key alone, so a key can be ready with models
+  benched. `freelm health` prints the list. Python and Node.
+
+### Changed
+- **Printed text.** `freelm doctor`, `freelm health`, `freelm serve` and a
+  few error messages used a long dash as a separator; they now use a colon,
+  a semicolon or a comma. If you match on this text, the affected lines are
+  the doctor header and summary (`...; ready: google`), `key rejected (401):
+  ...; get a new free key: ...`, `disabled (auth:401, key invalid/expired?)`
+  and the `freelm serve` start-up line. Python and Node.
+- **README.** NVIDIA NIM is described as a no-cost trial for testing and
+  evaluation, which is what NVIDIA's terms allow; the Cloudflare token needs
+  two permissions (Workers AI Read and Workers AI Edit); Mistral's API has
+  needed a paying account since 2026-11-25.
+
 ## [0.7.4] - 2026-12-22
 
 ### Fixed

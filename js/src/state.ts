@@ -62,7 +62,9 @@ export class StateStore {
         if (rr > wall) {
           // same daily window as when saved -> keep its count (else a new day)
           k.rpdUsed = Math.trunc(num(e.rpd_used));
-          k.rpdReset = nowMono + (rr - wall);
+          // never later than the provider's own reset: a count saved under a
+          // 24-hour window must not outlive a UTC day
+          k.rpdReset = Math.min(nowMono + (rr - wall), k.nextDailyReset(nowMono));
         }
         const cu = num(e.cooldown_until_wall);
         if (cu > wall) k.cooldownUntil = nowMono + (cu - wall);

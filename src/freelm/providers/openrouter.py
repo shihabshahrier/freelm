@@ -2,7 +2,8 @@
 
 Free models carry a ``:free`` suffix. Daily caps depend on credit balance:
 ~50 free requests/day under $10 lifetime credit, ~1000/day at >= $10. Pick the
-matching tier or override ``rpd``.
+matching tier or override ``rpd``. The day is the UTC day: the count starts
+over at 00:00 UTC.
 """
 from __future__ import annotations
 
@@ -20,6 +21,9 @@ class OpenRouter(Provider):
         "free": {"rpm": 20, "rpd": 50},        # < $10 lifetime credit
         "credit": {"rpm": 20, "rpd": 1000},    # >= $10 lifetime credit
     }
+    # A free-models-per-day 429 carries X-RateLimit-Reset set to the next
+    # 00:00 UTC, so the count follows the UTC day, not 24 hours from first use.
+    DAILY_RESET = "utc"
 
     # Free model ids churn constantly; these were listed as free in the public
     # catalog on 2026-12-07 (three of the seven listed in October were gone).

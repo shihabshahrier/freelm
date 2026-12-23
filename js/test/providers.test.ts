@@ -302,7 +302,7 @@ it("paid-only providers are never suggested", () => {
   expect(providersFromEnv().map((p) => p.name)).toEqual(["mistral"]);
 });
 
-it("built-in lists lead with models that answered on 2026-12-07", () => {
+it("built-in lists lead with models that answered when last checked", () => {
   // 2026-12-22: gemini-3-flash-preview answered every check while 3.6-flash answered one in five
   const large = new GoogleAIStudio("k").resolveModels("chat:large");
   expect(large.slice(0, 2)).toEqual(["gemini-3-flash-preview", "gemini-3.6-flash"]);

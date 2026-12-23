@@ -1,6 +1,7 @@
 """Per-key runtime state: breaker + rpm bucket + daily quota + cooldowns."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -8,10 +9,17 @@ from ._breaker import CircuitBreaker
 from ._ratelimit import TokenBucket
 
 DAY = 86400.0
+# the wall clock, under a name tests can replace
+_wall_clock = time.time
 # Placeholder "key" for keyless providers (no Authorization header is sent).
 ANONYMOUS = "anonymous"
 # stand-in for "unlimited" daily quota so it ranks high but stays finite/comparable
 UNLIMITED = 100_000.0
+
+
+def seconds_to_utc_midnight() -> float:
+    """Seconds until the next 00:00 UTC (Unix days start at UTC midnight)."""
+    return DAY - (_wall_clock() % DAY)
 
 
 @dataclass
@@ -23,6 +31,9 @@ class KeyState:
     rpd: Optional[int] = None           # requests-per-day cap (None = unknown/unlimited)
     rpd_used: int = 0
     rpd_reset: float = 0.0              # monotonic ts at which the daily counter rolls
+    # when the provider starts a new day: "rolling" (24 hours after the first
+    # request counted) or "utc" (at 00:00 UTC)
+    daily_reset: str = "rolling"
     cooldown_until: float = 0.0
     disabled: bool = False              # hard-off after auth failure
     disabled_since_wall: float = 0.0    # wall-clock ts it was disabled (persistence TTL)
@@ -50,14 +61,20 @@ class KeyState:
         return self.model_wait(model, now) == 0.0
 
     # -- daily window ----------------------------------------------------
+    def next_daily_reset(self, now: float) -> float:
+        """Monotonic ts at which a daily count that starts now is over."""
+        if self.daily_reset == "utc":
+            return now + seconds_to_utc_midnight()
+        return now + DAY
+
     def _roll_daily(self, now: float) -> None:
         if self.rpd is None:
             return
         if self.rpd_reset == 0.0:
-            self.rpd_reset = now + DAY
+            self.rpd_reset = self.next_daily_reset(now)
         elif now >= self.rpd_reset:
             self.rpd_used = 0
-            self.rpd_reset = now + DAY
+            self.rpd_reset = self.next_daily_reset(now)
 
     # -- gating ----------------------------------------------------------
     def ready(self, now: float) -> bool:
@@ -124,11 +141,14 @@ def mask_key(key: str) -> str:
     return (key[:6] + "..." + key[-4:]) if len(key) > 12 else "***"
 
 
-def new_key_state(key: str, *, tier: str, rpm: Optional[float], rpd: Optional[int]) -> KeyState:
+def new_key_state(
+    key: str, *, tier: str, rpm: Optional[float], rpd: Optional[int], daily_reset: str = "rolling"
+) -> KeyState:
     return KeyState(
         key=key,
         tier=tier,
         breaker=CircuitBreaker(),
         bucket=TokenBucket(rate_per_min=rpm) if rpm else None,
         rpd=rpd,
+        daily_reset=daily_reset,
     )

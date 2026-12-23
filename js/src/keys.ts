@@ -1,12 +1,20 @@
 /** Per-key runtime state: breaker + rpm bucket + daily quota + cooldowns. */
 import { CircuitBreaker } from "./breaker.js";
 import { TokenBucket } from "./ratelimit.js";
+import { wallS } from "./time.js";
 
 export const DAY = 86400.0;
 /** Placeholder "key" for keyless providers (no Authorization header is sent). */
 export const ANONYMOUS = "anonymous";
 /** Stand-in for "unlimited" daily quota so it ranks high but stays finite/comparable. */
 export const UNLIMITED = 100_000.0;
+/** When a provider starts a new day: 24 hours after the first request counted, or at 00:00 UTC. */
+export type DailyReset = "rolling" | "utc";
+
+/** Seconds until the next 00:00 UTC (Unix days start at UTC midnight). */
+export function secondsToUtcMidnight(): number {
+  return DAY - (wallS() % DAY);
+}
 
 export class KeyState {
   breaker = new CircuitBreaker();
@@ -14,6 +22,7 @@ export class KeyState {
   rpd: number | null = null;
   rpdUsed = 0;
   rpdReset = 0;
+  dailyReset: DailyReset = "rolling";
   cooldownUntil = 0;
   disabled = false;
   disabledSinceWall = 0; // wall-clock ts it was disabled (persistence TTL)
@@ -26,12 +35,17 @@ export class KeyState {
 
   constructor(public key: string, public tier = "free") {}
 
+  /** Monotonic ts at which a daily count that starts now is over. */
+  nextDailyReset(now: number): number {
+    return now + (this.dailyReset === "utc" ? secondsToUtcMidnight() : DAY);
+  }
+
   private rollDaily(now: number): void {
     if (this.rpd === null) return;
-    if (this.rpdReset === 0) this.rpdReset = now + DAY;
+    if (this.rpdReset === 0) this.rpdReset = this.nextDailyReset(now);
     else if (now >= this.rpdReset) {
       this.rpdUsed = 0;
-      this.rpdReset = now + DAY;
+      this.rpdReset = this.nextDailyReset(now);
     }
   }
 
@@ -109,9 +123,16 @@ export function maskKey(key: string): string {
   return key.length > 12 ? `${key.slice(0, 6)}...${key.slice(-4)}` : "***";
 }
 
-export function newKeyState(key: string, tier: string, rpm: number | null, rpd: number | null): KeyState {
+export function newKeyState(
+  key: string,
+  tier: string,
+  rpm: number | null,
+  rpd: number | null,
+  dailyReset: DailyReset = "rolling",
+): KeyState {
   const ks = new KeyState(key, tier);
   ks.bucket = rpm ? new TokenBucket(rpm) : null;
   ks.rpd = rpd;
+  ks.dailyReset = dailyReset;
   return ks;
 }

@@ -142,12 +142,13 @@ def _cmd_health(_args: argparse.Namespace) -> int:
 
     with FreeLLM.from_env(keyless=_keyless()) as llm:
         for row in llm.health():
+            benched = ", ".join(f"{m} {round(s)}s" for m, s in row["benched"].items())
             print(
                 f"{row['provider']:11} {row['key']:18} ready={str(row['ready']):5} "
                 f"breaker={row['breaker']:9} rpd={row['rpd_used']}/{row['rpd'] or '-'} "
-                f"last_error={row['last_error']}"
+                f"last_error={row['last_error']}" + (f" benched=[{benched}]" if benched else "")
             )
-    print("(state of this process only — run `freelm doctor` to test the keys live)", file=sys.stderr)
+    print("(state of this process only; run `freelm doctor` to test the keys live)", file=sys.stderr)
     return 0
 
 
@@ -185,7 +186,7 @@ def _diagnose(exc: Optional[BaseException], signup: str) -> Tuple[str, str, bool
     code = getattr(exc, "status", "") or ""
     s = _short(exc)
     if isinstance(exc, AuthError):
-        return "FAIL", f"key rejected ({code}): {s} — get a new free key: {signup}", False
+        return "FAIL", f"key rejected ({code}): {s}; get a new free key: {signup}", False
     if isinstance(exc, QuotaExhausted):
         return "FAIL", f"no free quota/credits left ({code}): {s}", False
     if isinstance(exc, RateLimited):
@@ -234,7 +235,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if not args.json:
         n = sum(len(k) for _, k in configured)
         if have_keys:
-            print(f"freelm {__version__} doctor — {n} key(s), one tiny request each\n")
+            print(f"freelm {__version__} doctor: {n} key(s), one tiny request each\n")
         else:
             print("no provider keys found in the environment. Free keys (no credit card needed for most):\n")
             for s in missing:
@@ -290,7 +291,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         parts = [f"{len(working)} of {len(rows)} key(s) working" if rows else "no keys configured"]
         if keyless_rows:
             parts.append(f"{len(keyless_ok)} keyless endpoint(s) up")
-        print("\n" + ", ".join(parts) + (f" — ready: {', '.join(ready)}" if ready else ""))
+        print("\n" + ", ".join(parts) + (f"; ready: {', '.join(ready)}" if ready else ""))
     if working or keyless_ok:
         return 0
     return 1 if have_keys else 2

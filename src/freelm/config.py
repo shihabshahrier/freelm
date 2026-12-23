@@ -93,7 +93,7 @@ PROVIDER_ENV: Tuple[ProviderEnv, ...] = (
 # No-signup endpoints, tried last (priority 100) when keyless mode is on.
 KEYLESS: Tuple[Type[Provider], ...] = (Kilo, OVHcloud)
 KEYLESS_NOTICE = (
-    "freelm: no API keys found — using keyless public endpoints (Kilo Gateway, OVHcloud). "
+    "freelm: no API keys found, using keyless public endpoints (Kilo Gateway, OVHcloud). "
     "Limits are low and free routes may log prompts; add a free key for more: `freelm doctor`."
 )
 KeylessArg = Union[bool, str, None]

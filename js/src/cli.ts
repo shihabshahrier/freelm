@@ -31,7 +31,7 @@ import { env } from "./runtime.js";
 import { STRATEGIES, Strategy } from "./strategy.js";
 import { VERSION } from "./version.js";
 
-const HELP = `freelm ${VERSION} — free, always-up LLM client over free-tier providers.
+const HELP = `freelm ${VERSION}: free, always-up LLM client over free-tier providers.
 
 usage:
   freelm chat <prompt> [--model <alias|id>] [--strategy <s>] [--stream]
@@ -109,12 +109,16 @@ function cmdHealth(argv: string[]): number {
   parseArgs({ args: argv, options: {} });
   const llm = new FreeLLM(providersFromEnv(keyless()));
   for (const row of llm.health()) {
+    const benched = Object.entries(row.benched as Record<string, number>)
+      .map(([m, s]) => `${m} ${Math.round(s)}s`)
+      .join(", ");
     process.stdout.write(
       `${String(row.provider).padEnd(11)} ${String(row.key).padEnd(18)} ready=${String(row.ready).padEnd(5)} ` +
-        `breaker=${String(row.breaker).padEnd(9)} rpd=${row.rpdUsed}/${row.rpd ?? "-"} lastError=${row.lastError}\n`,
+        `breaker=${String(row.breaker).padEnd(9)} rpd=${row.rpdUsed}/${row.rpd ?? "-"} lastError=${row.lastError}` +
+        `${benched ? ` benched=[${benched}]` : ""}\n`,
     );
   }
-  process.stderr.write("(state of this process only — run `freelm doctor` to test the keys live)\n");
+  process.stderr.write("(state of this process only; run `freelm doctor` to test the keys live)\n");
   return 0;
 }
 
@@ -147,7 +151,7 @@ function diagnose(e: any, signup: string): [string, string, boolean] {
   if (!e) return ["FAIL", "no model could be tried (all retired or benched)", false];
   const code = e.status || "";
   const s = short(e);
-  if (e instanceof AuthError) return ["FAIL", `key rejected (${code}): ${s} — get a new free key: ${signup}`, false];
+  if (e instanceof AuthError) return ["FAIL", `key rejected (${code}): ${s}; get a new free key: ${signup}`, false];
   if (e instanceof QuotaExhausted) return ["FAIL", `no free quota/credits left (${code}): ${s}`, false];
   if (e instanceof RateLimited) return ["WARN", `key works but is rate-limited right now (${code})`, true];
   if (e instanceof ModelNotFound) return ["FAIL", `no usable model (${code}): ${s}`, false];
@@ -185,7 +189,7 @@ async function cmdDoctor(argv: string[]): Promise<number> {
     if (!values.json) process.stdout.write(line + "\n");
   };
 
-  if (haveKeys) say(`freelm ${VERSION} doctor — ${configured.reduce((a, [, k]) => a + k.length, 0)} key(s), one tiny request each\n`);
+  if (haveKeys) say(`freelm ${VERSION} doctor: ${configured.reduce((a, [, k]) => a + k.length, 0)} key(s), one tiny request each\n`);
   else {
     say("no provider keys found in the environment. Free keys (no credit card needed for most):\n");
     for (const s of missing) say(`  ${s.name.padEnd(11)} export ${envVars(s).map((v) => `${v}=...`).join(" ")}   ${s.signupUrl}`);
@@ -236,7 +240,7 @@ async function cmdDoctor(argv: string[]): Promise<number> {
     const ready = [...new Set([...working, ...keylessOk].map((r) => r.provider))].sort();
     const parts = [rows.length ? `${working.length} of ${rows.length} key(s) working` : "no keys configured"];
     if (keylessRows.length) parts.push(`${keylessOk.length} keyless endpoint(s) up`);
-    say(`\n${parts.join(", ")}${ready.length ? ` — ready: ${ready.join(", ")}` : ""}`);
+    say(`\n${parts.join(", ")}${ready.length ? `; ready: ${ready.join(", ")}` : ""}`);
   }
   if (working.length || keylessOk.length) return 0;
   return haveKeys ? 1 : 2;

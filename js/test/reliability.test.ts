@@ -275,7 +275,7 @@ describe("exhaustion", () => {
     ]);
     const err = await llm.chat("hi").catch((e) => e);
     expect(err).toBeInstanceOf(NoProvidersAvailable);
-    expect(err.message).toContain("openrouter: disabled (auth:401 — key invalid/expired?)");
+    expect(err.message).toContain("openrouter: disabled (auth:401, key invalid/expired?)");
     expect(err.message).toContain("freelm doctor");
     expect(err.attempts.some(([, e]: [any, Error]) => e instanceof AuthError)).toBe(true);
     expect(err.status.length).toBeGreaterThan(0);
