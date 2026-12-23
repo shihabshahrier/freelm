@@ -3,7 +3,7 @@
  * default models, and tier limits as STATIC members (read via this.constructor,
  * which sidesteps JS class-field init ordering). Providers are pure (no I/O). */
 import { ConfigError, ErrorScope } from "../errors.js";
-import { ANONYMOUS, KeyState, newKeyState } from "../keys.js";
+import { ANONYMOUS, DailyReset, KeyState, newKeyState } from "../keys.js";
 import { ModelSpec, resolveModels } from "../registry.js";
 import { ChatResponse, Choice, usageFrom } from "../types.js";
 
@@ -44,6 +44,9 @@ export class Provider {
   static chatPath = "/chat/completions";
   static modelsPath = "/models";
   static tiers: Record<string, TierLimit> = { free: { rpm: 20, rpd: null } };
+  /** When a daily cap starts over: "rolling" (24 hours after the first request
+   * counted, the safe guess) or "utc" (00:00 UTC, where the provider says so). */
+  static dailyReset: DailyReset = "rolling";
   static defaultModels: ModelSpec[] = [];
   /** Works without any key (Kilo Gateway, OVHcloud anonymous). */
   static keyless = false;
@@ -91,7 +94,7 @@ export class Provider {
     this.discoverFreeOnly = opts.discoverFreeOnly ?? false;
     this.cacheTtl = opts.cacheTtl ?? null;
     this.models = opts.models ? [...opts.models] : [...cls.defaultModels];
-    this.keys = keyList.map((k) => newKeyState(k, this.tier, this.rpm, this.rpd));
+    this.keys = keyList.map((k) => newKeyState(k, this.tier, this.rpm, this.rpd, cls.dailyReset));
   }
 
   /** Last look at the OpenAI-style request body before it is sent, for this
@@ -212,8 +215,8 @@ export class Provider {
     const spec = this.models.find((m) => m.id === modelId);
     if (spec && spec.free) return;
     throw new ConfigError(
-      `[${this.name}] '${modelId}' is not a free model. freelm is free-only by default — ` +
-        `pass new ${this.constructor.name}(key, { freeOnly: false }) to allow paid ids on your own account.`,
+      `[${this.name}] '${modelId}' is not a free model. freelm is free-only by default. ` +
+        `Pass new ${this.constructor.name}(key, { freeOnly: false }) to allow paid ids on your own account.`,
     );
   }
 

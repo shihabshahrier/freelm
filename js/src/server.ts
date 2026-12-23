@@ -74,7 +74,8 @@ export function urlFor(host: string, port: number): string {
 function snakeHealth(rows: Record<string, any>[]): Record<string, any>[] {
   return rows.map((r) => ({
     provider: r.provider, key: r.key, tier: r.tier, ready: r.ready, disabled: r.disabled, breaker: r.breaker,
-    rpd_used: r.rpdUsed, rpd: r.rpd, last_error: r.lastError, ewma_latency_ms: r.ewmaLatencyMs,
+    rpd_used: r.rpdUsed, rpd: r.rpd, last_error: r.lastError, benched: r.benched,
+    ewma_latency_ms: r.ewmaLatencyMs,
   }));
 }
 
@@ -176,7 +177,7 @@ function readBody(req: IncomingMessage): Promise<string> {
 /** Build (but don't start) a server for `llm`; call `.listen()` on it. */
 export function createServer(llm: FreeLLM, opts: ServeOptions = {}): Server {
   const http = builtin("node:http");
-  if (!http) throw new ConfigError("freelm serve needs Node.js (node:http) — >= 20.16 / 22.3, or Bun");
+  if (!http) throw new ConfigError("freelm serve needs Node.js (node:http), >= 20.16 / 22.3, or Bun");
   const fallback = opts.fallbackModel === undefined ? "auto" : opts.fallbackModel;
   const maxOutput = opts.maxOutputTokens === undefined ? DEFAULT_MAX_OUTPUT : opts.maxOutputTokens;
   const warned = new Set<string>();
@@ -549,14 +550,14 @@ export async function serve(
   const addr: any = server.address();
   const url = urlFor(host, addr?.port ?? port);
   const names = provs.map((p) => p.name + (p.keys.length > 1 ? ` (${p.keys.length} keys)` : "")).join(", ");
-  process.stderr.write(`freelm ${VERSION} — OpenAI-compatible endpoint on ${url}\n`);
+  process.stderr.write(`freelm ${VERSION}: OpenAI-compatible endpoint on ${url}\n`);
   process.stderr.write(`providers: ${names} · strategy: ${llm.strategy}\n`);
   process.stderr.write(`use it:    baseURL=${url}  apiKey=${apiKey ? "<your --api-key>" : "anything"}  model=auto\n`);
   process.stderr.write(`Anthropic: ANTHROPIC_BASE_URL=${url.slice(0, -3)}  (POST /v1/messages; or just run \`freelm claude\`)\n`);
   process.stderr.write(`Responses: POST ${url}/responses  (the Codex CLI; or just run \`freelm codex\`)\n`);
   if (!LOOPBACK.has(host) && !apiKey) {
     process.stderr.write(
-      "warning: listening beyond localhost without --api-key — anyone who can reach this port can spend your free quota\n",
+      "warning: listening beyond localhost without --api-key: anyone who can reach this port can spend your free quota\n",
     );
   }
   process.stderr.write("Ctrl+C to stop.\n");

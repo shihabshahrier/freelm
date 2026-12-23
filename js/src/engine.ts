@@ -119,8 +119,8 @@ export function providerStatus(providers: any[], now: number): string[] {
     if (keys.length && keys.every((k) => k.disabled)) {
       const errs = [...new Set(keys.map((k) => k.lastError ?? "disabled"))].sort();
       let why = errs.join(", ");
-      if (errs.some((e) => e.startsWith("auth"))) why += " — key invalid/expired?";
-      else if (errs.some((e) => e.startsWith("quota"))) why += " — out of credits/quota";
+      if (errs.some((e) => e.startsWith("auth"))) why += ", key invalid/expired?";
+      else if (errs.some((e) => e.startsWith("quota"))) why += ", out of credits/quota";
       out.push(`${p.name}: disabled (${why})`);
     } else if (!keys.some((k) => k.ready(now))) {
       const waits = keys.map((k) => k.waitTime(now)).filter((w): w is number => w !== null);
@@ -128,7 +128,18 @@ export function providerStatus(providers: any[], now: number): string[] {
       const soon = waits.length ? ` ~${Math.max(1, Math.round(Math.min(...waits)))}s` : "";
       out.push(`${p.name}: cooling down${soon}${errs.length ? ` (${errs.join(", ")})` : ""}`);
     } else if (p.models.length && !keys.some((k) => k.ready(now) && p.models.some((m: any) => p.modelReady(m.id, now) && k.modelReady(m.id, now)))) {
-      out.push(`${p.name}: no usable model (all benched)`);
+      // soonest a benched model comes back on a key that is not disabled
+      const waits: number[] = [];
+      for (const k of keys) {
+        const kw = k.waitTime(now);
+        if (kw === null) continue;
+        for (const m of p.models) {
+          const w = Math.max(kw, p.modelWait(m.id, now), k.modelWait(m.id, now));
+          if (w > 0) waits.push(w);
+        }
+      }
+      const soon = waits.length ? ` ~${Math.max(1, Math.round(Math.min(...waits)))}s` : "";
+      out.push(`${p.name}: no usable model (all benched)${soon}`);
     }
   }
   return out;

@@ -164,7 +164,7 @@ it("doctor without keys checks the keyless endpoints", async () => {
   const text = out.join("");
   expect(text).toContain("GEMINI_API_KEY");
   expect(text).toContain("(keyless)");
-  expect(text).toContain("no keys configured, 2 keyless endpoint(s) up — ready: kilo, ovh");
+  expect(text).toContain("no keys configured, 2 keyless endpoint(s) up; ready: kilo, ovh");
 });
 
 it("doctor explains a Cloudflare token without its account id", async () => {

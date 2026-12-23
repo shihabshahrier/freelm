@@ -35,6 +35,9 @@ class Provider:
     DEFAULT_MODELS: List[ModelSpec] = []
     # tier -> {"rpm": float|None, "rpd": int|None}
     TIERS: Dict[str, Dict[str, Any]] = {"free": {"rpm": 20, "rpd": None}}
+    # When a daily cap starts over: "rolling" (24 hours after the first request
+    # counted, the safe guess) or "utc" (00:00 UTC, where the provider says so).
+    DAILY_RESET: str = "rolling"
 
     def __init__(
         self,
@@ -79,7 +82,8 @@ class Provider:
         self._discovered = False
         self.models: List[ModelSpec] = list(models) if models else list(self.DEFAULT_MODELS)
         self.keys: List[KeyState] = [
-            new_key_state(k, tier=tier, rpm=self.rpm, rpd=self.rpd) for k in keys
+            new_key_state(k, tier=tier, rpm=self.rpm, rpd=self.rpd, daily_reset=self.DAILY_RESET)
+            for k in keys
         ]
         self._rr = 0  # key round-robin cursor
         # model id -> monotonic ts until which it is benched (retired, or
@@ -196,7 +200,7 @@ class Provider:
         if spec is not None and spec.free:
             return
         raise ConfigError(
-            f"[{self.name}] {model_id!r} is not a free model. freelm is free-only by default — pass "
+            f"[{self.name}] {model_id!r} is not a free model. freelm is free-only by default. Pass "
             f"{type(self).__name__}(key, free_only=False) to allow paid ids on your own account."
         )
 

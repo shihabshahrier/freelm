@@ -321,7 +321,7 @@ def test_paid_only_providers_are_never_suggested(monkeypatch):
     assert [p.name for p in providers_from_env()] == ["mistral"]
 
 
-def test_builtin_lists_lead_with_models_that_answered_on_2026_12_07():
+def test_builtin_lists_lead_with_models_that_answered_when_last_checked():
     from freelm import NIM, ZAI, CloudflareWorkersAI, GoogleAIStudio, Kilo, OpenRouter
 
     # 2026-12-22: gemini-3-flash-preview answered every check while 3.6-flash answered one in five

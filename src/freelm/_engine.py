@@ -122,9 +122,9 @@ def provider_status(providers: List[Any], now: float) -> List[str]:
             errs = sorted({k.last_error or "disabled" for k in keys})
             why = ", ".join(errs)
             if any(e.startswith("auth") for e in errs):
-                why += " — key invalid/expired?"
+                why += ", key invalid/expired?"
             elif any(e.startswith("quota") for e in errs):
-                why += " — out of credits/quota"
+                why += ", out of credits/quota"
             out.append(f"{p.name}: disabled ({why})")
         elif not any(k.ready(now) for k in keys):
             waits = [w for w in (k.wait_time(now) for k in keys) if w is not None]
@@ -134,7 +134,17 @@ def provider_status(providers: List[Any], now: float) -> List[str]:
         elif p.models and not any(
             k.ready(now) and p.model_ready(m.id, now) and k.model_ready(m.id, now) for k in keys for m in p.models
         ):
-            out.append(f"{p.name}: no usable model (all benched)")
+            # soonest a benched model comes back on a key that is not disabled
+            waits = [
+                max(kw, p.model_wait(m.id, now), k.model_wait(m.id, now))
+                for k in keys
+                for kw in (k.wait_time(now),)
+                if kw is not None
+                for m in p.models
+            ]
+            waits = [w for w in waits if w > 0]
+            soon = f" ~{max(1, round(min(waits)))}s" if waits else ""
+            out.append(f"{p.name}: no usable model (all benched){soon}")
     return out
 
 

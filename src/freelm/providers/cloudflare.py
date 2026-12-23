@@ -54,7 +54,7 @@ class CloudflareWorkersAI(Provider):
         if not kw.get("base_url"):
             if account_id is None:
                 raise ConfigError(
-                    "cloudflare: account_id is required — set CLOUDFLARE_ACCOUNT_ID "
+                    "cloudflare: account_id is required: set CLOUDFLARE_ACCOUNT_ID "
                     "(the 32-character id on your Cloudflare dashboard)"
                 )
             kw["base_url"] = self.base_url.format(account_id=account_id)

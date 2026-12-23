@@ -131,7 +131,7 @@ def test_doctor_without_keys_checks_keyless(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "GEMINI_API_KEY" in out  # still points to real free keys
     assert "keyless endpoints" in out and "(keyless)" in out
-    assert "no keys configured, 2 keyless endpoint(s) up — ready: kilo, ovh" in out  # ovh: up but throttled
+    assert "no keys configured, 2 keyless endpoint(s) up; ready: kilo, ovh" in out  # ovh: up but throttled
 
 
 @respx.mock

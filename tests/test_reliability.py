@@ -336,7 +336,7 @@ def test_exhaustion_message_explains_each_provider():
     with pytest.raises(NoProvidersAvailable) as ei:
         llm.chat("hi")
     msg = str(ei.value)
-    assert "openrouter: disabled (auth:401 — key invalid/expired?)" in msg
+    assert "openrouter: disabled (auth:401, key invalid/expired?)" in msg
     assert "freelm doctor" in msg
     assert any(isinstance(e, AuthError) for _, e in ei.value.attempts)
     assert ei.value.status

@@ -662,7 +662,7 @@ def serve(
                       max_output_tokens=max_output_tokens, log=log)
     url = url_for(host, srv.server_address[1])
     names = ", ".join(f"{p.name}" + (f" ({len(p.keys)} keys)" if len(p.keys) > 1 else "") for p in provs)
-    print(f"freelm {__version__} — OpenAI-compatible endpoint on {url}", file=sys.stderr)
+    print(f"freelm {__version__}: OpenAI-compatible endpoint on {url}", file=sys.stderr)
     print(f"providers: {names} · strategy: {llm.strategy}", file=sys.stderr)
     print(f"use it:    base_url={url}  api_key={'<your --api-key>' if api_key else 'anything'}  model=auto",
           file=sys.stderr)
@@ -670,7 +670,7 @@ def serve(
           file=sys.stderr)
     print(f"Responses: POST {url}/responses  (the Codex CLI; or just run `freelm codex`)", file=sys.stderr)
     if host not in _LOOPBACK and not api_key:
-        print("warning: listening beyond localhost without --api-key — anyone who can reach this port can spend "
+        print("warning: listening beyond localhost without --api-key: anyone who can reach this port can spend "
               "your free quota", file=sys.stderr)
     print("Ctrl+C to stop.", file=sys.stderr, flush=True)
     try:

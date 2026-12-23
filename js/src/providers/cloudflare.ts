@@ -52,7 +52,7 @@ export class CloudflareWorkersAI extends Provider {
     if (!rest.baseUrl) {
       if (accountId === null) {
         throw new ConfigError(
-          "cloudflare: accountId is required — set CLOUDFLARE_ACCOUNT_ID (the 32-character id on your Cloudflare dashboard)",
+          "cloudflare: accountId is required: set CLOUDFLARE_ACCOUNT_ID (the 32-character id on your Cloudflare dashboard)",
         );
       }
       rest.baseUrl = (new.target as typeof CloudflareWorkersAI).baseUrl.replace("{account_id}", accountId);

@@ -413,6 +413,13 @@ class _BaseClient:
         out: List[Dict[str, Any]] = []
         for p in self.providers:
             for k in p.keys:
+                # models this key cannot use right now -> seconds left; a key
+                # can be ready while every model on it is benched
+                benched: Dict[str, float] = {}
+                for m in p.models:
+                    w = max(p.model_wait(m.id, now), k.model_wait(m.id, now))
+                    if w > 0:
+                        benched[m.id] = round(w, 1)
                 out.append(
                     {
                         "provider": p.name,
@@ -424,6 +431,7 @@ class _BaseClient:
                         "rpd_used": k.rpd_used,
                         "rpd": k.rpd,
                         "last_error": k.last_error,
+                        "benched": benched,
                         "ewma_latency_ms": round(k.ewma_latency, 1),
                     }
                 )

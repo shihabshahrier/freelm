@@ -56,10 +56,10 @@ anonymous tier) and says so. Their limits are low and free routes may log prompt
 
    ```text
    $ freelm doctor
-     openrouter  sk-or-...a1b2    FAIL  key rejected (401): User not found. — get a new free key: https://openrouter.ai/keys
+     openrouter  sk-or-...a1b2    FAIL  key rejected (401): User not found.; get a new free key: https://openrouter.ai/keys
      google      AIzaSy...x9yz    OK    gemini-3.5-flash-lite · 1131 ms
-     groq        gsk_ab...cd12    FAIL  key rejected (401): Invalid API Key — get a new free key: https://console.groq.com/keys
-   1 of 3 key(s) working — ready: google
+     groq        gsk_ab...cd12    FAIL  key rejected (401): Invalid API Key; get a new free key: https://console.groq.com/keys
+   1 of 3 key(s) working; ready: google
    ```
 4. Call it from code (above), the terminal (`freelm chat "hi"`), or any OpenAI-compatible tool (`freelm serve`, below).
 
@@ -245,15 +245,15 @@ See the
 | Google AI Studio (Gemini) | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | Most generous free tier; per-model limits. Pro, Omni, Carbon and Neon have no free quota. |
 | Groq | [console.groq.com/keys](https://console.groq.com/keys) | `GROQ_API_KEY` | Very fast; per model 10 req/min, 100 req/day (checked 2026-12-22). Not xAI's "Grok" (that one is paid). |
 | OpenRouter | [openrouter.ai/keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `:free` models + the `openrouter/free` router only (guarded); 20 req/min, 50 req/day (1000/day after $10 of lifetime credit). |
-| Cloudflare Workers AI | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10,000 Neurons/day free on every account (a few hundred chats); Llama 4 Scout, gpt-oss, Qwen 3.8, Gemma 4, GLM-4.7-Flash. Token needs Workers AI permission. |
+| Cloudflare Workers AI | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10,000 Neurons/day free on every account (a few hundred chats); Llama 4 Scout, gpt-oss, Qwen 3.8, Gemma 4, GLM-4.7-Flash. The token needs two permissions: Workers AI Read and Workers AI Edit. |
 | Z.ai (GLM) | [z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are free; other GLM models are paid, so they're blocked (guarded). |
 | Cohere | [dashboard.cohere.com](https://dashboard.cohere.com/api-keys) | `COHERE_API_KEY` | Command A / A+ on a free **trial** key: 20 req/min per model, 1,000 calls/month, non-commercial use. |
 | Requesty | [app.requesty.ai](https://app.requesty.ai) | `REQUESTY_API_KEY` | Zero-priced models only (guarded): four on 2026-12-07, Gemma 4 31B and three Nemotron models, all with tool calling. A new account gets 200 req/day and 20 req/min across them. The catalog flags which routes train on prompts. |
-| NVIDIA NIM | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) | `NVIDIA_API_KEY` | Free with an NVIDIA developer account, for prototyping and testing. Models are retired often; freelm's list was rebuilt on 2026-12-07. |
+| NVIDIA NIM | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) | `NVIDIA_API_KEY` | No-cost trial with an NVIDIA Developer Program account. NVIDIA's trial terms allow testing and evaluation, not production. Models are retired often; freelm's list was rebuilt on 2026-12-07. |
 | Kilo Gateway | [app.kilo.ai](https://app.kilo.ai) (optional) | `KILO_API_KEY` | Free routes (`:free`, `kilo-auto/free`) work **without a key** (~200 req/hour per IP); a free account lifts that. Free-only guard on. |
 | OVHcloud AI Endpoints | none — anonymous | — | Keyless, 2 req/min per IP per model; last-resort fallback. (An OVH key is pay-as-you-go, so freelm doesn't use one.) |
 | Cerebras | [cloud.cerebras.ai](https://cloud.cerebras.ai) | `CEREBRAS_API_KEY` | ⚠️ No longer permanently free (trial credits, card required) — supported if you already have a key. |
-| Mistral | [console.mistral.ai](https://console.mistral.ai/api-keys) | `MISTRAL_API_KEY` | ⚠️ No longer free: the free plan stopped covering the API (HTTP 402 "You need a subscription", checked 2026-12-07) — supported if your account pays. |
+| Mistral | [console.mistral.ai](https://console.mistral.ai/api-keys) | `MISTRAL_API_KEY` | ⚠️ No longer free: the free plan stopped covering the API (HTTP 402 "You need a subscription", reported since 2026-11-25, re-checked 2026-12-22). Supported if your account pays. |
 
 Every provider above except Cerebras was checked with a live key on 2026-12-07 — `freelm doctor` tells you if yours works today.
 Several keys per provider: comma-separate them or use `FREELM_<PROVIDER>_KEYS`. The library never uses the
@@ -281,7 +281,7 @@ and `freelm doctor` tells you what works right now. The built-in model lists wer
   provider full of throttled or dead models can't stall the call.
 - **Quota guard:** per-key requests/minute bucket + daily counter; keys predicted to be exhausted are skipped.
 - **Errors that explain themselves:** when everything fails, `NoProvidersAvailable` says why per provider
-  (`openrouter: disabled (auth:401 — key invalid/expired?) | google: cooling down ~30s ...`).
+  (`openrouter: disabled (auth:401, key invalid/expired?) | google: cooling down ~30s ...`).
 
 ## Choosing models
 
@@ -331,8 +331,8 @@ freelm health                   # this process's key state
 ## When can freelm cost money?
 
 Free-only by default and by guard: OpenRouter, Requesty, Kilo and Z.ai paid models are blocked unless you pass
-`free_only=False`; Google is free unless *you* pick `tier="tier1"` (billing enabled); NIM is free for developer accounts
-and Cerebras runs on trial credits (requests fail when they run out — nothing is billed through freelm); a free Groq
+`free_only=False`; Google is free unless *you* pick `tier="tier1"` (billing enabled); NIM is a no-cost trial for developer accounts (testing and evaluation only, by NVIDIA's terms)
+and Cerebras runs on trial credits (requests fail when they run out, and nothing is billed through freelm); a free Groq
 account only has free models; Mistral is paid (a key works only on an account with a subscription, billed by Mistral); OVHcloud is used anonymously only. Your account's plan decides the rest: Cohere
 bills only production (non-trial) keys, and Cloudflare only on the Workers Paid plan (past the daily free Neurons —
 the Free plan just stops).
@@ -374,7 +374,7 @@ nothing to run; see [How freelm compares](#how-freelm-compares).
 
 ### How many free LLM requests a day can I get?
 It depends on which free keys you add. Limits the providers publish, as checked on 2026-12-07: Groq 100 requests
-a day per model on three free chat models (re-checked 2026-12-22); OpenRouter 50 a day (1,000 after $10 of lifetime credit); Requesty 200
+a day per model on three free chat models (re-checked 2026-12-22); OpenRouter 50 a day, counted per UTC day (1,000 after $10 of lifetime credit); Requesty 200
 a day; Cloudflare Workers AI 10,000 Neurons a day (a few hundred chats); Cohere 1,000 calls a month on a trial key;
 Google Gemini's per-model daily limits on top. With no key at all, Kilo Gateway's free routes allow about 200
 requests an hour per IP. freelm paces each key and moves to the next model or provider when one runs out.
@@ -412,8 +412,8 @@ on 2026-08-16). freelm discovers current models live, benches retired ones on th
 your code keeps working; `freelm doctor` shows which keys and models work today.
 
 ### Is the Mistral API still free?
-No. On 2026-12-07 a key from a free Mistral account answered every API request with HTTP 402 "You need a subscription
-to access this API". freelm still accepts a Mistral key for accounts that pay, but no longer counts Mistral as free
+No. Public reports date the change to 2026-11-25, and on 2026-12-22 a key from a free Mistral account still answered
+every API request with HTTP 402 "You need a subscription to access this API". freelm still accepts a Mistral key for accounts that pay, but no longer counts Mistral as free
 capacity, and `freelm doctor` no longer suggests signing up for it.
 
 ### How fast is failover?

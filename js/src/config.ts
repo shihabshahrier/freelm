@@ -68,7 +68,7 @@ export const PROVIDER_ENV: ProviderEnv[] = [
 /** No-signup endpoints, tried last (priority 100) when keyless mode is on. */
 export const KEYLESS: Array<new (...args: any[]) => Provider> = [Kilo, OVHcloud];
 export const KEYLESS_NOTICE =
-  "freelm: no API keys found — using keyless public endpoints (Kilo Gateway, OVHcloud). " +
+  "freelm: no API keys found, using keyless public endpoints (Kilo Gateway, OVHcloud). " +
   "Limits are low and free routes may log prompts; add a free key for more: `freelm doctor`.";
 export type KeylessArg = boolean | "auto" | "always" | "never" | string | null | undefined;
 

@@ -278,7 +278,14 @@ export class FreeLLM {
     const now = nowS();
     const out: Record<string, any>[] = [];
     for (const p of this.providers)
-      for (const k of p.keys)
+      for (const k of p.keys) {
+        // models this key cannot use right now -> seconds left; a key can be
+        // ready while every model on it is benched
+        const benched: Record<string, number> = {};
+        for (const m of p.models) {
+          const w = Math.max(p.modelWait(m.id, now), k.modelWait(m.id, now));
+          if (w > 0) benched[m.id] = Math.round(w * 10) / 10;
+        }
         out.push({
           provider: p.name,
           key: k.masked(),
@@ -289,8 +296,10 @@ export class FreeLLM {
           rpdUsed: k.rpdUsed,
           rpd: k.rpd,
           lastError: k.lastError,
+          benched,
           ewmaLatencyMs: Math.round(k.ewmaLatency * 10) / 10,
         });
+      }
     return out;
   }
 

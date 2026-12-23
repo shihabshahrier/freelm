@@ -20,6 +20,7 @@ import {
   NoProvidersAvailable,
   OpenRouter,
   RateLimited,
+  Requesty,
   StateStore,
   Transient,
   classify,
@@ -234,11 +235,12 @@ describe("persistence", () => {
 
   it("an expired daily window resets the counter", () => {
     const store = new StateStore(join(tmp(), "state.json"));
-    const p = new OpenRouter("sk-or-abc", { discover: false });
+    // Requesty: a 24-hour window (OpenRouter follows the UTC day, see state.test.ts)
+    const p = new Requesty("rq-abc", { discover: false });
     p.keys[0].rpdUsed = 50;
     p.keys[0].rpdReset = 10;
     store.save([p], 20);
-    const p2 = new OpenRouter("sk-or-abc", { discover: false });
+    const p2 = new Requesty("rq-abc", { discover: false });
     store.loadInto([p2], 0);
     expect(p2.keys[0].rpdUsed).toBe(0);
   });
