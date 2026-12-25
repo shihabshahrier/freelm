@@ -25,7 +25,15 @@ from freelm import (
 )
 from freelm._state import DISABLED_TTL, StateStore
 from freelm.discovery import _size_tags, to_specs
-from freelm.errors import AuthError, RateLimited, Transient, classify
+from freelm.errors import (
+    KEY_LIMIT_MAX_REST,
+    KEY_LIMIT_MIN_REST,
+    AuthError,
+    QuotaExhausted,
+    RateLimited,
+    Transient,
+    classify,
+)
 from freelm.registry import resolve_models
 
 OR_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -362,3 +370,96 @@ def test_discovery_skips_audio_generators_and_partially_priced_entries():
         free_only=True,
     )
     assert [s.id for s in specs] == ["inclusionai/ling-3.1-flash"]
+
+
+# -- 0.7.6: a restricted Groq organization, a capped OpenRouter key ------------
+
+# Groq's body as public reports logged it in December 2026.
+GROQ_RESTRICTED = (
+    '{"error":{"message":"Organization has been restricted. Please reach out to support if you '
+    'believe this was in error.","type":"invalid_request_error","code":"organization_restricted"}}'
+)
+THREE_DAYS = 3 * 86400
+
+
+def _key_limit(kind: str, tail: str) -> str:
+    # The message as a public report logged it on 2026-12-16. The JSON around it
+    # follows OpenRouter's usual error shape; it is not a captured body.
+    return (
+        '{"error":{"code":403,"message":"Key limit exceeded (' + kind + ' limit). Manage it using '
+        'https://openrouter.ai/workspaces/default/keys/abc $80.60 of $80.00 used; ' + tail
+        + ' Limit: Per-API key limit."}}'
+    )
+
+
+def _resets_in(seconds: float) -> str:
+    return "resets " + time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + seconds)) + "."
+
+
+@respx.mock
+def test_groq_restricted_organization_disables_the_key():
+    assert isinstance(classify(400, {}, GROQ_RESTRICTED, "groq"), AuthError)
+    route = respx.post(GROQ_URL).mock(return_value=httpx.Response(400, text=GROQ_RESTRICTED))
+    respx.post(G_URL).mock(return_value=httpx.Response(200, json=ok_payload("g")))
+    groq = Groq("gsk_test", discover=False, models=[ModelSpec("m", ("chat",))])
+    with FreeLLM([groq, GoogleAIStudio("k")]) as llm:
+        assert llm.chat("hi").provider == "google"
+        assert llm.chat("hi").provider == "google"
+    assert groq.keys[0].disabled is True and groq.keys[0].last_error == "auth:400"
+    assert route.call_count == 1  # the second call does not ask Groq again
+
+
+def test_openrouter_key_limit_is_a_spent_allowance_not_a_rejected_key():
+    err = classify(403, {}, _key_limit("weekly", _resets_in(600)), "openrouter")
+    assert isinstance(err, QuotaExhausted)
+    assert 480 < err.retry_after <= 600
+    # a reset days away is looked at again within the hour: the rest is a
+    # monotonic deadline, which runs late on a machine that sleeps
+    far = classify(403, {}, _key_limit("weekly", _resets_in(THREE_DAYS)), "openrouter")
+    assert far.retry_after == KEY_LIMIT_MAX_REST
+    # a lifetime cap names no reset time: there is nothing to wait for
+    total = classify(403, {}, _key_limit("total", "does not reset."), "openrouter")
+    assert isinstance(total, QuotaExhausted) and total.retry_after is None
+    # a reset time already past on this clock still rests the key for a minute
+    past = classify(403, {}, _key_limit("daily", "resets 2020-01-01T00:00:00.000Z."), "openrouter")
+    assert past.retry_after == KEY_LIMIT_MIN_REST
+    # OpenRouter's limits page lists the cap under 402 as well
+    as_402 = classify(402, {}, _key_limit("weekly", _resets_in(THREE_DAYS)), "openrouter")
+    assert isinstance(as_402, QuotaExhausted) and as_402.retry_after == KEY_LIMIT_MAX_REST
+    # a date that does not exist names no reset
+    assert classify(403, {}, _key_limit("weekly", "resets 2027-02-30T00:00:00.000Z."), "openrouter").retry_after is None
+    # both readings belong to the provider the body was seen from: the same
+    # words from another provider keep the class they had
+    assert isinstance(classify(403, {}, _key_limit("weekly", _resets_in(600)), "requesty"), AuthError)
+    assert isinstance(classify(400, {}, GROQ_RESTRICTED, "openrouter"), BadRequest)
+    # a plain 402 names no reset and still disables; any other 403 is a rejected key
+    assert classify(402, {}, "Payment required", "openrouter").retry_after is None
+    assert isinstance(classify(403, {}, '{"error":{"message":"Forbidden"}}', "openrouter"), AuthError)
+
+
+@respx.mock
+def test_openrouter_key_limit_with_a_reset_rests_the_key_until_then():
+    route = respx.post(OR_URL).mock(return_value=httpx.Response(403, text=_key_limit("weekly", _resets_in(THREE_DAYS))))
+    respx.post(G_URL).mock(return_value=httpx.Response(200, json=ok_payload("g")))
+    with FreeLLM([OpenRouter("k", discover=False), GoogleAIStudio("k2")]) as llm:
+        assert llm.chat("hi").provider == "google"
+        assert llm.chat("hi").provider == "google"
+        k = llm.providers[0].keys[0]
+        assert k.disabled is False and k.last_error == "quota:403"
+        assert KEY_LIMIT_MAX_REST - 120 < k.wait_time(time.monotonic()) <= KEY_LIMIT_MAX_REST
+        assert route.call_count == 1  # resting: the second call does not ask OpenRouter
+        llm.reset_keys()  # what to call after raising the limit
+        assert k.cooldown_until == 0.0 and k.last_error is None
+
+
+@respx.mock
+def test_openrouter_lifetime_key_limit_reads_as_out_of_quota():
+    respx.post(OR_URL).mock(return_value=httpx.Response(403, text=_key_limit("total", "does not reset.")))
+    llm = FreeLLM([OpenRouter("k", discover=False)])
+    with pytest.raises(NoProvidersAvailable) as e:
+        llm.chat("hi")
+    k = llm.providers[0].keys[0]
+    assert k.disabled is True and k.last_error == "quota:403"
+    # it was "auth:403, key invalid/expired?" with advice to run the doctor
+    assert "out of credits/quota" in str(e.value) and "freelm doctor" not in str(e.value)
+    llm.close()

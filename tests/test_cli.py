@@ -240,3 +240,16 @@ def test_doctor_gives_each_check_twenty_seconds_unless_told(monkeypatch, capsys)
     monkeypatch.setattr(cli, "_check", check)
     assert main(["doctor"]) == 0 and main(["doctor", "--timeout", "5"]) == 0
     assert seen == [20.0, 5.0] and cli.DOCTOR_TIMEOUT == 20.0
+
+
+@respx.mock
+def test_doctor_says_a_restricted_account_needs_support_not_a_new_key(monkeypatch, capsys):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_key-cccccccccccc")
+    respx.get(url__regex=r".*/models$").mock(return_value=httpx.Response(500))
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(return_value=httpx.Response(400, text=(
+        '{"error":{"message":"Organization has been restricted. Please reach out to support if you believe '
+        'this was in error.","type":"invalid_request_error","code":"organization_restricted"}}')))
+    assert main(["doctor"]) == 1
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("groq"))
+    assert "account restricted (400): Organization has been restricted." in line
+    assert "contact the provider's support" in line and "get a new free key" not in line

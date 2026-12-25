@@ -22,6 +22,7 @@ import {
   FreeLLMError,
   ModelNotFound,
   NoProvidersAvailable,
+  ORG_RESTRICTED_HINTS,
   QuotaExhausted,
   RateLimited,
   Transient,
@@ -151,7 +152,13 @@ function diagnose(e: any, signup: string): [string, string, boolean] {
   if (!e) return ["FAIL", "no model could be tried (all retired or benched)", false];
   const code = e.status || "";
   const s = short(e);
-  if (e instanceof AuthError) return ["FAIL", `key rejected (${code}): ${s}; get a new free key: ${signup}`, false];
+  if (e instanceof AuthError) {
+    if (e.provider === "groq" && ORG_RESTRICTED_HINTS.some((h) => (e.detail || "").toLowerCase().includes(h))) {
+      // the account is locked, so another key from it gets the same answer
+      return ["FAIL", `account restricted (${code}): ${s}; a new key will not help, contact the provider's support`, false];
+    }
+    return ["FAIL", `key rejected (${code}): ${s}; get a new free key: ${signup}`, false];
+  }
   if (e instanceof QuotaExhausted) return ["FAIL", `no free quota/credits left (${code}): ${s}`, false];
   if (e instanceof RateLimited) return ["WARN", `key works but is rate-limited right now (${code})`, true];
   if (e instanceof ModelNotFound) return ["FAIL", `no usable model (${code}): ${s}`, false];

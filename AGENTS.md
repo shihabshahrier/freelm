@@ -85,7 +85,11 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   401/403 (and 400 "API key not valid"/location errors) `AuthError` and 402
   (or a 429 saying the quota is gone "/ month") `QuotaExhausted` → disable
   key, fail over (a 402 naming the model benches the model instead; a 403
-  saying the model needs a paid plan is `ModelNotFound(gone=True)`); 429
+  saying the model needs a paid plan is `ModelNotFound(gone=True)`; Groq's
+  400 `organization_restricted` is an `AuthError`; OpenRouter's "Key limit
+  exceeded" 402/403 is a `QuotaExhausted` that rests the key until the reset
+  time its message names (`KEY_LIMIT_MAX_REST` at most at a stretch) and
+  disables it when it names none; both are read only from that provider); 429
   `RateLimited` → cool key (an hour when the body says the *daily* quota is
   spent and no retry time is given — `DAILY_QUOTA_RETRY`), or if model-scoped per
   `rate_limit_scope` (Gemini, Groq, Cerebras, Z.ai, Cohere: per-model quotas) bench just the model;

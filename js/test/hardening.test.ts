@@ -7,7 +7,9 @@ import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { load as cacheLoad } from "../src/cache.js";
 import { sizeTags } from "../src/discovery.js";
+import { KEY_LIMIT_MAX_REST, KEY_LIMIT_MIN_REST, QuotaExhausted } from "../src/errors.js";
 import { keyId } from "../src/state.js";
+import { nowS } from "../src/time.js";
 import {
   AuthError,
   BadRequest,
@@ -401,4 +403,89 @@ it("discovery skips audio generators and partially priced entries", () => {
     true,
   );
   expect(specs.map((s) => s.id)).toEqual(["inclusionai/ling-3.1-flash"]);
+});
+
+// -- 0.7.6: a restricted Groq organization, a capped OpenRouter key ------------
+describe("0.7.6: restricted account, capped key", () => {
+  // Groq's body as public reports logged it in December 2026.
+  const GROQ_RESTRICTED =
+    '{"error":{"message":"Organization has been restricted. Please reach out to support if you believe this was in error.","type":"invalid_request_error","code":"organization_restricted"}}';
+  const THREE_DAYS = 3 * 86400;
+  // The message as a public report logged it on 2026-12-16. The JSON around it
+  // follows OpenRouter's usual error shape; it is not a captured body.
+  const keyLimit = (kind: string, tail: string) =>
+    `{"error":{"code":403,"message":"Key limit exceeded (${kind} limit). Manage it using https://openrouter.ai/workspaces/default/keys/abc $80.60 of $80.00 used; ${tail} Limit: Per-API key limit."}}`;
+  const resetsIn = (seconds: number) => `resets ${new Date(Date.now() + seconds * 1000).toISOString()}.`;
+
+  it("a restricted Groq organization disables the key", async () => {
+    expect(classify(400, {}, GROQ_RESTRICTED, "groq")).toBeInstanceOf(AuthError);
+    const calls = mockFetch((u) => (u.includes("groq") ? new Response(GROQ_RESTRICTED, { status: 400 }) : new Response(OK("g"), { status: 200 })));
+    const groq = new Groq("gsk_test", { discover: false, models: [modelSpec("m", ["chat"])] });
+    const llm = new FreeLLM([groq, new GoogleAIStudio("k")]);
+    expect((await llm.chat("hi")).provider).toBe("google");
+    expect((await llm.chat("hi")).provider).toBe("google");
+    expect(groq.keys[0].disabled).toBe(true);
+    expect(groq.keys[0].lastError).toBe("auth:400");
+    expect(calls.filter((c) => c.url.includes("groq")).length).toBe(1); // the second call does not ask Groq again
+  });
+
+  it("an OpenRouter key limit is a spent allowance, not a rejected key", () => {
+    const err = classify(403, {}, keyLimit("weekly", resetsIn(600)), "openrouter");
+    expect(err).toBeInstanceOf(QuotaExhausted);
+    expect(err.retryAfter!).toBeGreaterThan(480);
+    expect(err.retryAfter!).toBeLessThanOrEqual(600);
+    // a reset days away is looked at again within the hour: the rest is a
+    // monotonic deadline, which runs late on a machine that sleeps
+    expect(classify(403, {}, keyLimit("weekly", resetsIn(THREE_DAYS)), "openrouter").retryAfter).toBe(KEY_LIMIT_MAX_REST);
+    // a lifetime cap names no reset time: there is nothing to wait for
+    const total = classify(403, {}, keyLimit("total", "does not reset."), "openrouter");
+    expect(total).toBeInstanceOf(QuotaExhausted);
+    expect(total.retryAfter).toBeNull();
+    // a reset time already past on this clock still rests the key for a minute
+    expect(classify(403, {}, keyLimit("daily", "resets 2020-01-01T00:00:00.000Z."), "openrouter").retryAfter).toBe(KEY_LIMIT_MIN_REST);
+    // OpenRouter's limits page lists the cap under 402 as well
+    const as402 = classify(402, {}, keyLimit("weekly", resetsIn(THREE_DAYS)), "openrouter");
+    expect(as402).toBeInstanceOf(QuotaExhausted);
+    expect(as402.retryAfter).toBe(KEY_LIMIT_MAX_REST);
+    // a date that does not exist names no reset
+    expect(classify(403, {}, keyLimit("weekly", "resets 2027-02-30T00:00:00.000Z."), "openrouter").retryAfter).toBeNull();
+    // both readings belong to the provider the body was seen from: the same
+    // words from another provider keep the class they had
+    expect(classify(403, {}, keyLimit("weekly", resetsIn(600)), "requesty")).toBeInstanceOf(AuthError);
+    expect(classify(400, {}, GROQ_RESTRICTED, "openrouter")).toBeInstanceOf(BadRequest);
+    // a plain 402 names no reset and still disables; any other 403 is a rejected key
+    expect(classify(402, {}, "Payment required", "openrouter").retryAfter).toBeNull();
+    expect(classify(403, {}, '{"error":{"message":"Forbidden"}}', "openrouter")).toBeInstanceOf(AuthError);
+  });
+
+  it("an OpenRouter key limit with a reset rests the key until then", async () => {
+    const body = keyLimit("weekly", resetsIn(THREE_DAYS));
+    const calls = mockFetch((u) => (isOR(u) ? new Response(body, { status: 403 }) : new Response(OK("g"), { status: 200 })));
+    const llm = new FreeLLM([new OpenRouter("k", { discover: false }), new GoogleAIStudio("k2")]);
+    expect((await llm.chat("hi")).provider).toBe("google");
+    expect((await llm.chat("hi")).provider).toBe("google");
+    const k = llm.providers[0].keys[0];
+    expect(k.disabled).toBe(false);
+    expect(k.lastError).toBe("quota:403");
+    const wait = k.waitTime(nowS())!;
+    expect(wait).toBeGreaterThan(KEY_LIMIT_MAX_REST - 120);
+    expect(wait).toBeLessThanOrEqual(KEY_LIMIT_MAX_REST);
+    expect(calls.filter((c) => isOR(c.url)).length).toBe(1); // resting: the second call does not ask OpenRouter
+    llm.resetKeys(); // what to call after raising the limit
+    expect(k.cooldownUntil).toBe(0);
+    expect(k.lastError).toBeNull();
+  });
+
+  it("a lifetime OpenRouter key limit reads as out of quota", async () => {
+    mockFetch(() => new Response(keyLimit("total", "does not reset."), { status: 403 }));
+    const llm = new FreeLLM([new OpenRouter("k", { discover: false })]);
+    const e = await llm.chat("hi").catch((x) => x);
+    expect(e).toBeInstanceOf(NoProvidersAvailable);
+    const k = llm.providers[0].keys[0];
+    expect(k.disabled).toBe(true);
+    expect(k.lastError).toBe("quota:403");
+    // it was "auth:403, key invalid/expired?" with advice to run the doctor
+    expect(String(e.message)).toContain("out of credits/quota");
+    expect(String(e.message)).not.toContain("freelm doctor");
+  });
 });
