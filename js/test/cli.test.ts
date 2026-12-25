@@ -247,3 +247,18 @@ it("doctor prints rows in a fixed order whatever answers first", async () => {
 it("doctor gives each check twenty seconds unless told", () => {
   expect(DOCTOR_TIMEOUT).toBe(20);
 });
+
+it("doctor says a restricted account needs support, not a new key", async () => {
+  process.env.GROQ_API_KEY = "gsk_key-cccccccccccc";
+  const body =
+    '{"error":{"message":"Organization has been restricted. Please reach out to support if you believe this was in error.","type":"invalid_request_error","code":"organization_restricted"}}';
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => (String(url).endsWith("/models") ? new Response("", { status: 500 }) : new Response(body, { status: 400 }))),
+  );
+  expect(await main(["doctor"])).toBe(1);
+  const line = out.join("").split("\n").find((l) => l.trim().startsWith("groq")) ?? "";
+  expect(line).toContain("account restricted (400): Organization has been restricted.");
+  expect(line).toContain("contact the provider's support");
+  expect(line).not.toContain("get a new free key");
+});

@@ -64,10 +64,14 @@ export class ModelNotFound extends ProviderError {
   }
 }
 
-/** 402 — account out of credits/quota. Key gets disabled, call fails over. */
+/** The account or key is out of credits/quota: a 402, a 429 saying the month's
+ * quota is gone, or an OpenRouter key over its own limit. The key is disabled
+ * and the call fails over. The exception is a limit whose message names the
+ * time it resets: then `retryAfter` is set and the key rests (KEY_LIMIT_MAX_REST
+ * at most at a stretch) instead of being disabled. */
 export class QuotaExhausted extends ProviderError {
-  constructor(provider: string, status: number, detail = "") {
-    super(provider, status, detail, false);
+  constructor(provider: string, status: number, detail = "", retryAfter: number | null = null) {
+    super(provider, status, detail, false, retryAfter);
   }
 }
 
@@ -138,6 +142,11 @@ const TOO_BIG_HINTS = [
 // failed"). The request is fine and the same model often succeeds next time, so
 // this is that model's failure: try the next model, do not blame the request.
 const TOOL_GENERATION_HINTS = ["tool_use_failed", "failed to call a function", "tool call validation failed"];
+// Groq locks a whole organization (code "organization_restricted", sent as a
+// 400): no key of that account works until Groq's support lifts it. Read only
+// on a response from Groq itself, so the same words passed through by a gateway
+// do not cost the gateway's key.
+export const ORG_RESTRICTED_HINTS = ["organization_restricted", "organization has been restricted"];
 // Bad-key errors some providers send as 400 (Google: API_KEY_INVALID).
 const AUTH_HINTS = [
   "api key not valid", "api_key_invalid", "api key expired", "api_key_expired",
@@ -151,6 +160,20 @@ const MODERATION_HINTS = ["flagged", "moderation"];
 // A model this account's plan doesn't include (Cloudflare's Workers Paid-only
 // models answer 403 on the Free plan) — the key itself is fine.
 const PLAN_HINTS = ["workers paid", "paid plan"];
+// An OpenRouter key that has spent its own credit limit: 403 "Key limit exceeded
+// (weekly limit) ... resets 2026-12-21T00:00:00.000Z", as a public report logged
+// it; OpenRouter's limits page names the limit_source "openrouter_key_limit".
+// The key is valid, its budget is gone. A limit with a reset interval names the
+// time it comes back; a lifetime one names none. Read only on OpenRouter.
+const KEY_LIMIT_HINTS = ["key limit exceeded", "openrouter_key_limit"];
+const RESETS_AT_RE = /resets\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z/i;
+// Shortest rest after a key limit, for a reset time that has already passed here
+// (clock skew): one request a minute finds out, not one per call.
+export const KEY_LIMIT_MIN_REST = 60;
+// Longest rest at a stretch. A reset days away is looked at again every hour:
+// the rest is a monotonic deadline, which runs late on a machine that sleeps,
+// and the owner may raise the limit long before it resets.
+export const KEY_LIMIT_MAX_REST = 3600;
 // A 429 meaning the quota is spent for the month (Cohere trial keys) — no
 // recovery soon, like a 402 — or for the day (Cloudflare's daily free Neurons,
 // OpenRouter's free-models-per-day): when no retry time is given, look again in
@@ -169,6 +192,20 @@ const RETRY_DELAY_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/;
 
 const has = (low: string, hints: string[]) => hints.some((h) => low.includes(h));
 
+/** How long to rest a key whose limit message names the UTC time it "resets":
+ * the seconds until then, kept between KEY_LIMIT_MIN_REST and
+ * KEY_LIMIT_MAX_REST. null when no real time is named. Whole seconds, as the
+ * Python side reads it. */
+function secondsUntilReset(body: string): number | null {
+  const m = RESETS_AT_RE.exec(body || "");
+  if (!m) return null;
+  const stamp = m[1].toUpperCase();
+  const t = Date.parse(`${stamp}Z`);
+  // Date.parse rolls February 30 into March: take only a time that reads back the same
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 19) !== stamp) return null;
+  return Math.min(KEY_LIMIT_MAX_REST, Math.max(KEY_LIMIT_MIN_REST, (t - Date.now()) / 1000));
+}
+
 /** Map an HTTP error response to the right error. Nothing here aborts a call on
  * its own: even an unrecognised 4xx is a BadRequest that fails over (the engine
  * raises only once several providers reject the same request). */
@@ -181,8 +218,14 @@ export function classify(status: number, headers: Record<string, string> | null 
   const msg = (body || "").slice(0, 300);
   const low = (body || "").toLowerCase();
   if ((status === 400 || status === 401 || status === 403) && has(low, AUTH_HINTS)) return new AuthError(provider, status, msg);
+  // the account is locked: none of its keys work
+  if (provider === "groq" && status === 400 && has(low, ORG_RESTRICTED_HINTS)) return new AuthError(provider, status, msg);
   if (status === 403 && has(low, MODERATION_HINTS)) return new BadRequest(provider, status, msg);
   if (status === 403 && has(low, PLAN_HINTS)) return new ModelNotFound(provider, status, msg, true); // not on this account's plan
+  if (provider === "openrouter" && (status === 402 || status === 403) && has(low, KEY_LIMIT_HINTS)) {
+    // the key's own spending limit, not a rejected key
+    return new QuotaExhausted(provider, status, msg, secondsUntilReset(body));
+  }
   if (status === 401 || status === 403) return new AuthError(provider, status, msg);
   if (status === 402) return new QuotaExhausted(provider, status, msg);
   if (status === 429) {

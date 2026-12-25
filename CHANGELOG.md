@@ -3,6 +3,38 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.6] - 2026-12-25
+
+### Fixed
+- **A restricted Groq organization is a dead key.** Groq answers a locked
+  account with a 400 and the code `organization_restricted`. freelm read
+  that as a request Groq had rejected: the key stayed enabled, every call
+  asked Groq again, and one more provider refusing the same request raised
+  it as the caller's error. The key is now disabled like any rejected key
+  (`auth:400`), so later calls skip that key. `freelm doctor` reports
+  `account restricted (400)` and says a new key will not help, where it
+  used to say `request rejected (400)`. Python and Node.
+- **A capped OpenRouter key is out of budget, not rejected.** OpenRouter
+  answers a key that has spent its own credit limit with "Key limit
+  exceeded" (403). freelm disabled it as an invalid key (`auth:403, key
+  invalid/expired?`) and suggested `freelm doctor`. It is now a
+  `QuotaExhausted` (`quota:403`). When the message names the time the
+  limit resets, the key rests and returns on its own: until that time, or
+  for an hour when it is further off, after which one request finds out.
+  The status line then reads `cooling down ~3600s (quota:403)`. When the
+  message names no time, as a lifetime limit does not, the key is disabled
+  as `quota:403, out of credits/quota`, the way a 402 disables one. The
+  same message on a 402 is handled the same way. Call `reset_keys()` after
+  raising a limit to use the key at once. We have not reproduced this
+  error with a key of our own: the wording freelm reads is the one a
+  public report shows, for a weekly limit. Python and Node.
+
+### Changed
+- **`QuotaExhausted` can carry a wait.** It takes an optional
+  `retry_after` (`retryAfter` in Node), set only for an OpenRouter key
+  limit with a reset time. Every other `QuotaExhausted` has none and
+  disables the key as before. Python and Node.
+
 ## [0.7.5] - 2026-12-23
 
 ### Fixed

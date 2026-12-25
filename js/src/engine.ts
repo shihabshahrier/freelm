@@ -178,6 +178,12 @@ export function applyError(c: Candidate, exc: ProviderError, now: number): void 
       // "payment required for <model>": that model is paid for this account
       k.benchModel(c.model, now + MODEL_GONE_TTL);
       k.lastError = `quota:${exc.status}:model`;
+    } else if (exc.retryAfter !== null) {
+      // a spending limit with a known reset (an OpenRouter key's weekly cap):
+      // rest the key, it comes back on its own. max(): a slower attempt on the
+      // same key must not shorten a rest already set
+      k.cooldownUntil = Math.max(k.cooldownUntil, now + exc.retryAfter);
+      k.lastError = `quota:${exc.status}`;
     } else {
       k.disabled = true; // out of credits — won't recover without human action
       k.lastError = `quota:${exc.status}`;

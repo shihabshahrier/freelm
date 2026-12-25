@@ -183,6 +183,12 @@ def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
             # "payment required for <model>": that model is paid for this account
             k.bench_model(cand.model, now + MODEL_GONE_TTL)
             k.last_error = f"quota:{exc.status}:model"
+        elif exc.retry_after is not None:
+            # a spending limit with a known reset (an OpenRouter key's weekly
+            # cap): rest the key, it comes back on its own. max(): a slower
+            # attempt on the same key must not shorten a rest already set
+            k.cooldown_until = max(k.cooldown_until, now + exc.retry_after)
+            k.last_error = f"quota:{exc.status}"
         else:
             k.disabled = True  # out of credits — won't recover without human action
             k.last_error = f"quota:{exc.status}"

@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ._version import __version__
 from .errors import (
+    ORG_RESTRICTED_HINTS,
     AuthError,
     BadRequest,
     ConfigError,
@@ -187,6 +188,9 @@ def _diagnose(exc: Optional[BaseException], signup: str) -> Tuple[str, str, bool
     code = getattr(exc, "status", "") or ""
     s = _short(exc)
     if isinstance(exc, AuthError):
+        if exc.provider == "groq" and any(h in (exc.message or "").lower() for h in ORG_RESTRICTED_HINTS):
+            # the account is locked, so another key from it gets the same answer
+            return "FAIL", f"account restricted ({code}): {s}; a new key will not help, contact the provider's support", False
         return "FAIL", f"key rejected ({code}): {s}; get a new free key: {signup}", False
     if isinstance(exc, QuotaExhausted):
         return "FAIL", f"no free quota/credits left ({code}): {s}", False
