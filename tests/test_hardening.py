@@ -463,3 +463,77 @@ def test_openrouter_lifetime_key_limit_reads_as_out_of_quota():
     # it was "auth:403, key invalid/expired?" with advice to run the doctor
     assert "out of credits/quota" in str(e.value) and "freelm doctor" not in str(e.value)
     llm.close()
+
+
+# -- 0.7.7: a rest that is not cut short, a status line that says why -----------
+def test_a_shorter_answer_does_not_cut_a_longer_rest_short():
+    from freelm._engine import apply_error
+    from freelm.strategy import Candidate
+
+    p = OpenRouter("k", discover=False)
+    k = p.keys[0]
+    cand = Candidate(p, k, p.models[0].id)
+    now = time.monotonic()
+    apply_error(cand, QuotaExhausted("openrouter", 403, "Key limit exceeded", retry_after=3600.0), now)
+    # two more attempts were already in flight on the same key (a hedge, another call)
+    apply_error(cand, Transient("openrouter", 503, "busy"), now + 1)  # before 0.7.7: awake in 30 s at most
+    apply_error(cand, RateLimited("openrouter", 429, "slow down", retry_after=5.0), now + 2)  # was: in 5 s
+    assert k.cooldown_until == now + 3600.0 and k.last_error == "quota:403"
+    # a longer rest still replaces a shorter one, and brings its own reason
+    apply_error(cand, RateLimited("openrouter", 429, "slow down", retry_after=7200.0), now + 3)
+    assert k.cooldown_until == now + 3 + 7200.0 and k.last_error == "rate_limited"
+    # once a rest is over, the next answer sets its own
+    later = now + 3 + 7200.0 + 1
+    apply_error(cand, RateLimited("openrouter", 429, "slow down", retry_after=5.0), later)
+    assert k.cooldown_until == later + 5.0 and k.last_error == "rate_limited"
+
+
+@respx.mock
+def test_a_resting_capped_key_says_why_in_the_status_line():
+    import re
+
+    from freelm._engine import provider_status
+
+    respx.post(OR_URL).mock(return_value=httpx.Response(403, text=_key_limit("weekly", _resets_in(THREE_DAYS))))
+    llm = FreeLLM([OpenRouter("k", discover=False)])
+    with pytest.raises(NoProvidersAvailable) as e:
+        llm.chat("hi")
+    llm.close()
+    # it was "cooling down ~3600s (quota:403)", which reads like a rate limit
+    assert re.search(r"openrouter: cooling down ~3\d{3}s \(quota:403, key spending limit reached\)", str(e.value))
+
+    now = time.monotonic()
+    # a key that is only rate limited gets no such words
+    p = OpenRouter("k", discover=False)
+    p.keys[0].cooldown_until, p.keys[0].last_error = now + 30, "rate_limited"
+    assert provider_status([p], now) == ["openrouter: cooling down ~30s (rate_limited)"]
+    # nor does a rate-limited key beside a disabled one that ran out of credits:
+    # the words describe a key that is resting, and that one is not
+    p = OpenRouter(["a", "b"], discover=False)
+    p.keys[0].disabled, p.keys[0].last_error = True, "quota:402"
+    p.keys[1].cooldown_until, p.keys[1].last_error = now + 40, "rate_limited"
+    assert provider_status([p], now) == ["openrouter: cooling down ~40s (quota:402, rate_limited)"]
+    # nor does one paid model noted on a key that rests for another reason
+    p = OpenRouter("k", discover=False)
+    p.keys[0].cooldown_until, p.keys[0].last_error = now + 30, "quota:402:model"
+    assert provider_status([p], now) == ["openrouter: cooling down ~30s (quota:402:model)"]
+
+
+@respx.mock
+def test_groq_json_mode_failure_stays_a_rejection_on_purpose():
+    # Received with a free key on 2026-12-24: the output ran out of tokens.
+    body = (
+        '{"error":{"message":"Failed to generate JSON. Please adjust your prompt. See \'failed_generation\' for more '
+        'details.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":"max completion '
+        'tokens reached before generating a valid document"}}'
+    )
+    assert isinstance(classify(400, {}, body, "groq"), BadRequest)
+    route = respx.post(GROQ_URL).mock(return_value=httpx.Response(400, text=body))
+    llm = FreeLLM([Groq("gk", discover=False)])
+    with pytest.raises(BadRequest) as e:
+        llm.chat("Reply in JSON.")
+    llm.close()
+    # one request, and Groq's own words reach the caller. "Next model" (as for
+    # a broken tool call) would ask every Groq model and hide the message: see
+    # the note beside _TOOL_GENERATION_HINTS before changing this.
+    assert route.call_count == 1 and "Failed to generate JSON" in str(e.value)

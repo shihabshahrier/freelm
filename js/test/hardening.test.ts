@@ -7,6 +7,7 @@ import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { load as cacheLoad } from "../src/cache.js";
 import { sizeTags } from "../src/discovery.js";
+import { applyError, providerStatus } from "../src/engine.js";
 import { KEY_LIMIT_MAX_REST, KEY_LIMIT_MIN_REST, QuotaExhausted } from "../src/errors.js";
 import { keyId } from "../src/state.js";
 import { nowS } from "../src/time.js";
@@ -487,5 +488,78 @@ describe("0.7.6: restricted account, capped key", () => {
     // it was "auth:403, key invalid/expired?" with advice to run the doctor
     expect(String(e.message)).toContain("out of credits/quota");
     expect(String(e.message)).not.toContain("freelm doctor");
+  });
+});
+
+// -- 0.7.7: a rest that is not cut short, a status line that says why -----------
+describe("0.7.7: a rest that is not cut short", () => {
+  const THREE_DAYS = 3 * 86400;
+  const keyLimit = (kind: string, tail: string) =>
+    `{"error":{"code":403,"message":"Key limit exceeded (${kind} limit). Manage it using https://openrouter.ai/workspaces/default/keys/abc $80.60 of $80.00 used; ${tail} Limit: Per-API key limit."}}`;
+  const resetsIn = (seconds: number) => `resets ${new Date(Date.now() + seconds * 1000).toISOString()}.`;
+
+  it("a shorter answer does not cut a longer rest short", () => {
+    const p = new OpenRouter("k", { discover: false });
+    const k = p.keys[0];
+    const cand = { provider: p, key: k, model: p.models[0].id };
+    const now = nowS();
+    applyError(cand, new QuotaExhausted("openrouter", 403, "Key limit exceeded", 3600), now);
+    // two more attempts were already in flight on the same key (a hedge, another call)
+    applyError(cand, new Transient("openrouter", 503, "busy"), now + 1); // before 0.7.7: awake in 30 s at most
+    applyError(cand, new RateLimited("openrouter", 429, "slow down", 5), now + 2); // was: in 5 s
+    expect(k.cooldownUntil).toBe(now + 3600);
+    expect(k.lastError).toBe("quota:403");
+    // a longer rest still replaces a shorter one, and brings its own reason
+    applyError(cand, new RateLimited("openrouter", 429, "slow down", 7200), now + 3);
+    expect(k.cooldownUntil).toBe(now + 3 + 7200);
+    expect(k.lastError).toBe("rate_limited");
+    // once a rest is over, the next answer sets its own
+    const later = now + 3 + 7200 + 1;
+    applyError(cand, new RateLimited("openrouter", 429, "slow down", 5), later);
+    expect(k.cooldownUntil).toBe(later + 5);
+    expect(k.lastError).toBe("rate_limited");
+  });
+
+  it("a resting capped key says why in the status line", async () => {
+    mockFetch(() => new Response(keyLimit("weekly", resetsIn(THREE_DAYS)), { status: 403 }));
+    const llm = new FreeLLM([new OpenRouter("k", { discover: false })]);
+    const e = await llm.chat("hi").catch((x) => x);
+    expect(e).toBeInstanceOf(NoProvidersAvailable);
+    // it was "cooling down ~3600s (quota:403)", which reads like a rate limit
+    expect(String(e.message)).toMatch(/openrouter: cooling down ~3\d{3}s \(quota:403, key spending limit reached\)/);
+
+    const now = nowS();
+    // a key that is only rate limited gets no such words
+    let p = new OpenRouter("k", { discover: false });
+    p.keys[0].cooldownUntil = now + 30;
+    p.keys[0].lastError = "rate_limited";
+    expect(providerStatus([p], now)).toEqual(["openrouter: cooling down ~30s (rate_limited)"]);
+    // nor does a rate-limited key beside a disabled one that ran out of credits:
+    // the words describe a key that is resting, and that one is not
+    p = new OpenRouter(["a", "b"], { discover: false });
+    p.keys[0].disabled = true;
+    p.keys[0].lastError = "quota:402";
+    p.keys[1].cooldownUntil = now + 40;
+    p.keys[1].lastError = "rate_limited";
+    expect(providerStatus([p], now)).toEqual(["openrouter: cooling down ~40s (quota:402, rate_limited)"]);
+    // nor does one paid model noted on a key that rests for another reason
+    p = new OpenRouter("k", { discover: false });
+    p.keys[0].cooldownUntil = now + 30;
+    p.keys[0].lastError = "quota:402:model";
+    expect(providerStatus([p], now)).toEqual(["openrouter: cooling down ~30s (quota:402:model)"]);
+  });
+
+  it("a Groq JSON-mode failure stays a rejection on purpose", async () => {
+    // Received with a free key on 2026-12-24: the output ran out of tokens.
+    const body = `{"error":{"message":"Failed to generate JSON. Please adjust your prompt. See 'failed_generation' for more details.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":"max completion tokens reached before generating a valid document"}}`;
+    expect(classify(400, {}, body, "groq")).toBeInstanceOf(BadRequest);
+    const calls = mockFetch(() => new Response(body, { status: 400 }));
+    const e = await new FreeLLM([new Groq("gk", { discover: false })]).chat("Reply in JSON.").catch((x) => x);
+    // one request, and Groq's own words reach the caller. "Next model" (as for
+    // a broken tool call) would ask every Groq model and hide the message: see
+    // the note beside TOOL_GENERATION_HINTS before changing this.
+    expect(e).toBeInstanceOf(BadRequest);
+    expect(calls.length).toBe(1);
+    expect(String(e.message)).toContain("Failed to generate JSON");
   });
 });

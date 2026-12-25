@@ -3,6 +3,29 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.7] - 2026-12-26
+
+### Fixed
+- **A longer rest is no longer cut short.** Several attempts can be in
+  flight on one key: concurrent calls, or one call and its hedge (hedging
+  is on by default). Their answers arrive in any order. A key put away for
+  an hour (a capped OpenRouter key, a spent daily quota) was woken early
+  when a later answer on the same key was a 5xx (30 seconds at most) or a
+  429 with a shorter wait: the last answer replaced the deadline. A rest
+  is now only ever extended, and an answer that does not move the deadline
+  does not replace the reason shown for it. One consequence: a 429 that
+  says "retry now" no longer shortens a longer rest an earlier answer set
+  on the same key. Python and Node.
+
+### Changed
+- The status line of a key resting on its own spending limit says so:
+  `cooling down ~3600s (quota:403, key spending limit reached)`, where
+  0.7.6 printed `cooling down ~3600s (quota:403)`, which reads like a rate
+  limit. The words are added only for a key that is enabled and resting;
+  "cooling down" itself is unchanged. If another attempt already in flight
+  on that key succeeds, it clears the reason and the line shows the wait
+  alone, as before.
+
 ## [0.7.6] - 2026-12-25
 
 ### Fixed

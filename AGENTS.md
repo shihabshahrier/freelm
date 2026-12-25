@@ -105,7 +105,10 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   attempt was a rejection). `{"error": ...}` bodies/SSE frames delivered with
   HTTP 200 are classified like the status they carry. Exhaustion raises
   `NoProvidersAvailable(attempts, status)` with one explanation line per
-  provider.
+  provider. A key's cooldown deadline is set only through `_rest` (`rest` in
+  Node), which never shortens a rest already set. Groq's JSON-mode 400
+  `json_validate_failed` is a `BadRequest` on purpose (see the note beside
+  `_TOOL_GENERATION_HINTS`).
 - **Model benching** has two levels: provider-wide (`Provider.bench_model`,
   for causes that hit everyone — retired 410/"end of life", OpenRouter
   `rate_limit_scope == "upstream"`, model-scoped overload 5xx) and per key

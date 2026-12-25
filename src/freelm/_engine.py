@@ -112,6 +112,14 @@ def soonest_wait(
     return min(waits) if waits else None
 
 
+def _resting_on_spending_limit(k: Any, now: float) -> bool:
+    """An enabled key waiting out its own spending limit. ``quota:<status>`` on
+    a key that is not disabled is left only by a limit with a known reset (an
+    OpenRouter key's cap); ``quota:<status>:model`` is one paid model."""
+    err = k.last_error or ""
+    return not k.disabled and now < k.cooldown_until and err.startswith("quota:") and err.count(":") == 1
+
+
 def provider_status(providers: List[Any], now: float) -> List[str]:
     """One line per provider that can't serve right now, saying why — appended
     to ``NoProvidersAvailable`` so a failed call is self-explaining."""
@@ -129,8 +137,13 @@ def provider_status(providers: List[Any], now: float) -> List[str]:
         elif not any(k.ready(now) for k in keys):
             waits = [w for w in (k.wait_time(now) for k in keys) if w is not None]
             errs = sorted({k.last_error for k in keys if k.last_error})
+            why = ", ".join(errs)
+            if any(_resting_on_spending_limit(k, now) for k in keys):
+                # without these words the line reads like a rate limit that
+                # clears in a moment
+                why += ", key spending limit reached"
             soon = f" ~{max(1, round(min(waits)))}s" if waits else ""
-            out.append(f"{p.name}: cooling down{soon}" + (f" ({', '.join(errs)})" if errs else ""))
+            out.append(f"{p.name}: cooling down{soon}" + (f" ({why})" if errs else ""))
         elif p.models and not any(
             k.ready(now) and p.model_ready(m.id, now) and k.model_ready(m.id, now) for k in keys for m in p.models
         ):
@@ -171,6 +184,19 @@ def _refund(k: Any) -> None:
         k.rpd_used -= 1  # the request never reached inference -> give the daily slot back
 
 
+def _rest(k: Any, until: float, why: str) -> None:
+    """Rest a key until ``until``, unless it already rests for longer. Several
+    attempts can be in flight on one key (concurrent calls, a call and its
+    hedge) and their answers arrive in any order: a later, shorter one must not
+    wake a key that an earlier answer put away for an hour. An answer that
+    does not move the deadline does not replace its reason either. (Other
+    paths still write ``last_error`` while a key rests: a success on an
+    attempt already in flight clears it.)"""
+    if until >= k.cooldown_until:
+        k.cooldown_until = until
+        k.last_error = why
+
+
 def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
     """Update key/model state after a failed attempt. Returns nothing; raising is
     the caller's decision (see ``should_raise``)."""
@@ -185,10 +211,8 @@ def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
             k.last_error = f"quota:{exc.status}:model"
         elif exc.retry_after is not None:
             # a spending limit with a known reset (an OpenRouter key's weekly
-            # cap): rest the key, it comes back on its own. max(): a slower
-            # attempt on the same key must not shorten a rest already set
-            k.cooldown_until = max(k.cooldown_until, now + exc.retry_after)
-            k.last_error = f"quota:{exc.status}"
+            # cap): rest the key, it comes back on its own
+            _rest(k, now + exc.retry_after, f"quota:{exc.status}")
         else:
             k.disabled = True  # out of credits — won't recover without human action
             k.last_error = f"quota:{exc.status}"
@@ -207,8 +231,7 @@ def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
             k.bench_model(cand.model, until)
             k.last_error = "rate_limited:model"
         else:
-            k.cooldown_until = now + (wait if wait is not None else 60.0)
-            k.last_error = "rate_limited"
+            _rest(k, now + (wait if wait is not None else 60.0), "rate_limited")
     elif isinstance(exc, ModelNotFound):
         k.last_error = "model_missing"  # don't penalise the key for a bad model id
         if getattr(exc, "gone", False):
@@ -229,8 +252,7 @@ def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
             return
         k.breaker.on_failure(now)
         delay = exc.retry_after if exc.retry_after is not None else compute_delay(k.breaker.failures)
-        k.cooldown_until = now + min(30.0, delay)
-        k.last_error = f"transient:{exc.status}"
+        _rest(k, now + min(30.0, delay), f"transient:{exc.status}")
     elif isinstance(exc, BadRequest):
         # the provider refused this request; nothing is wrong with the key
         k.last_error = f"rejected:{exc.status}"
