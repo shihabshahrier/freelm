@@ -10,6 +10,9 @@ export interface Candidate {
   provider: any;
   key: KeyState;
   model: string;
+  /** Monotonic seconds of this attempt's last sign of life before its first
+   * text (a thinking model streaming its reasoning). Read by the hedge. */
+  aliveAt?: number;
 }
 
 /** [provider, modelIds] pairs this alias may use, in the given order. A
@@ -36,12 +39,24 @@ export function routable(providers: any[], alias: string | string[]): { routes: 
   return { routes, guard };
 }
 
+/** Would `p` answer first with a model tagged `reasoning`? Not counted when
+ * the caller put that model first through `prefer`. */
+function leadsWithThinker(p: any, models: string[]): boolean {
+  const first = models[0];
+  const spec = p.models.find((m: any) => m.id === first);
+  if (!spec || !spec.tags.includes("reasoning")) return false;
+  const ids = new Set<string>(p.models.map((m: any) => m.id));
+  // same matching as Provider.applyPrefer: an exact id, else a substring
+  return !p.prefer.some((pat: string) => first === pat || (!ids.has(pat) && first.toLowerCase().includes(pat.toLowerCase())));
+}
+
 export function orderCandidates(
   providers: any[],
   alias: string | string[],
   now: number,
   strategy: string,
   rr: { p: number },
+  avoidReasoning = false,
 ): Candidate[] {
   let provs = [...providers];
 
@@ -66,6 +81,19 @@ export function orderCandidates(
   }
 
   const { routes, guard } = routable(provs, alias);
+  if (avoidReasoning && strategy === "smart") {
+    // A request whose output cap a thinking model could spend before it
+    // answers: of two providers with the same priority and the same expected
+    // latency (as a rule, both unmeasured), the one that would answer with a
+    // model tagged `reasoning` goes second. Stable, and `routes` is already in
+    // (priority, expected latency) order, so nothing else changes places.
+    routes.sort(
+      (a, b) =>
+        a[0].priority - b[0].priority ||
+        a[0].expectedLatency(now) - b[0].expectedLatency(now) ||
+        Number(leadsWithThinker(a[0], a[1])) - Number(leadsWithThinker(b[0], b[1])),
+    );
+  }
 
   // Build each provider's own ordered sublist (rotated keys, then models).
   // NB: benched models keep their rank slot here and are skipped at selection

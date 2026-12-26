@@ -50,7 +50,8 @@ class RateLimited(ProviderError):
     ``scope`` is ``"key"`` (this key/account is throttled — cool it, default),
     ``"model"`` (this key's quota for this one model — bench the pair, other
     models stay usable) or ``"upstream"`` (the model is throttled upstream for
-    everyone, e.g. OpenRouter — bench it on every key).
+    everyone, e.g. OpenRouter — bench it on every key). ``busy`` marks a 429
+    about requests in flight at once: not a quota, see ``CONCURRENCY_RETRY``.
     """
 
     def __init__(
@@ -63,6 +64,7 @@ class RateLimited(ProviderError):
     ) -> None:
         super().__init__(provider, status, message, retryable=True, retry_after=retry_after)
         self.scope = scope
+        self.busy = False
 
 
 class Transient(ProviderError):
@@ -247,6 +249,19 @@ KEY_LIMIT_MAX_REST = 3600.0
 _MONTHLY_HINTS = ("/ month", "per month", "monthly limit", "monthly quota")
 _DAILY_HINTS = ("per day", "per-day", "daily free allocation", "daily limit", "daily quota")
 DAILY_QUOTA_RETRY = 3600.0
+# A 429 about requests in flight at once (Requesty's free tier allows one). The
+# key is free again the moment the running request ends, so without a retry
+# time it rests for a moment, not for the default minute: a hedge on the key
+# that is already busy runs into this while the first request is still fine.
+# Refused again within CONCURRENCY_STUCK_WINDOW of that rest ending, the
+# provider still counts a request nobody is waiting for (seen live: it cleared
+# after about two minutes), so the key then rests longer instead of being
+# asked every 2 s. Only a key-scoped refusal is treated this way: a provider
+# that scopes its 429s to a model keeps its usual bench.
+_CONCURRENCY_HINTS = ("concurrent requests",)
+CONCURRENCY_RETRY = 2.0
+CONCURRENCY_STUCK_RETRY = 30.0
+CONCURRENCY_STUCK_WINDOW = 60.0
 # Gemini names the violated quota (quotaId "GenerateRequestsPerDayPerProjectPerModel-
 # FreeTier") but still suggests a ~30 s retryDelay; for a daily cap that just
 # burns requests, so a PerDay quota id rests for at least DAILY_QUOTA_RETRY.
@@ -306,7 +321,10 @@ def classify(status: int, headers: Optional[Dict[str, str]], body: str, provider
             retry_after = DAILY_QUOTA_RETRY
         elif any(h in low for h in _DAILY_QUOTA_IDS):
             retry_after = max(retry_after or 0.0, DAILY_QUOTA_RETRY)
-        return RateLimited(provider, status, msg, retry_after=retry_after)
+        busy = retry_after is None and any(h in low for h in _CONCURRENCY_HINTS)
+        err = RateLimited(provider, status, msg, retry_after=retry_after)
+        err.busy = busy
+        return err
     if status in _TRANSIENT_STATUS or 500 <= status <= 599:
         return Transient(provider, status, msg, retry_after=retry_after)
     if status in _GONE_STATUS:

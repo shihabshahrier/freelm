@@ -369,10 +369,14 @@ export class FreeLLM {
     this.saveState();
   }
 
-  /** The next candidate to start (its rpm token reserved), or null. */
-  private pick(req: ChatRequest, tried: Set<string>, attempts: Array<[Candidate, Error]>, running: number, now: number): Candidate | null {
-    while (attempts.length + running < this.maxAttempts) {
-      const cand = engine.selectCandidate(this.providers, this.strategy, this.rr, req.model, tried, now, engine.rejectedBy(attempts));
+  /** The next candidate to start (its rpm token reserved), or null. With an
+   * attempt still running, this is its hedge: see `engine.selectCandidate`. */
+  private pick(req: ChatRequest, tried: Set<string>, attempts: Array<[Candidate, Error]>, running: Array<{ cand: Candidate }>, now: number): Candidate | null {
+    const busy = new Set<string>(running.map((r) => r.cand.provider.name));
+    while (attempts.length + running.length < this.maxAttempts) {
+      const cand = engine.selectCandidate(
+        this.providers, this.strategy, this.rr, req.model, tried, now, engine.rejectedBy(attempts), engine.avoidReasoning(req), busy,
+      );
       if (!cand) return null;
       tried.add(engine.triedKey(cand));
       if (cand.key.reserve(now)) return cand;
@@ -380,11 +384,15 @@ export class FreeLLM {
     return null;
   }
 
-  /** When the single running attempt gets a parallel hedge (monotonic s), or null. */
-  private hedgeAt(running: Array<{ cand: Candidate; t0: number }>, stream: boolean): number | null {
+  /** When the single running attempt gets a parallel hedge (monotonic s), or
+   * null. A stream that is thinking out loud is not stalled, and a second
+   * request would only spend quota (a one-at-a-time free tier refuses it), so
+   * it gets more patience, within bounds: see `engine.hedgeTime`. */
+  private hedgeAt(running: Array<{ cand: Candidate; t0: number }>, stream: boolean, deadline: number | null): number | null {
     if (running.length !== 1) return null;
-    const d = engine.hedgeDelay(running[0].cand, this.hedge, stream);
-    return d === null ? null : running[0].t0 + d;
+    const { cand, t0 } = running[0];
+    const d = engine.hedgeDelay(cand, this.hedge, stream);
+    return d === null ? null : engine.hedgeTime(t0, cand.aliveAt ?? 0, d, deadline);
   }
 
   /** Run attempts until one succeeds. One at a time; when it is still running
@@ -404,6 +412,7 @@ export class FreeLLM {
     let tried = new Set<string>();
     const running: Run<T>[] = [];
     let blocked = false; // a hedge was due but no candidate was ready
+    let verdict: ProviderError | null = null; // ends the call once nothing is still running
     const start = (cand: Candidate): Run<T> => {
       const ac = new AbortController();
       const run = { cand, t0: nowS(), ac, unlink: link(signal, ac) } as Run<T>;
@@ -436,9 +445,10 @@ export class FreeLLM {
         throwIfAborted(signal);
         const now = nowS();
         if (deadline !== null && now >= deadline) break;
-        let hedgeAt = blocked ? null : this.hedgeAt(running, stream);
+        if (verdict && !running.length) throw verdict;
+        let hedgeAt: number | null = blocked || verdict ? null : this.hedgeAt(running, stream, deadline);
         if (!running.length || (hedgeAt !== null && now >= hedgeAt)) {
-          const cand = this.pick(req, tried, attempts, running.length, now);
+          const cand = this.pick(req, tried, attempts, running, now);
           if (cand) {
             this.emit(running.length ? "hedge" : "attempt", { cand, attempt: attempts.length + running.length + 1 });
             running.push(start(cand));
@@ -468,15 +478,22 @@ export class FreeLLM {
           return { cand: settled.run.cand, result: settled.value, attempts, release: settled.run.unlink };
         }
         settled.run.unlink();
-        const e = settled.error;
+        const e: unknown = settled.error;
         if (!(e instanceof ProviderError)) throw e; // e.g. the caller aborted
         this.recordError(settled.run.cand, e, attempts);
-        if (engine.shouldRaise(e, attempts)) throw e;
+        if (engine.shouldRaise(e, attempts)) {
+          if (!running.length) throw e;
+          // The request was rejected often enough to end the call, but an
+          // attempt on a provider that took it is still running, and its
+          // answer counts. Start nothing new; throw if it fails too.
+          verdict ??= e;
+          deadline ??= nowS() + engine.REJECTED_PATIENCE; // no timeout to end the wait: it is bounded anyway
+        }
       }
       for (const r of running) {
         this.recordError(r.cand, new Transient(r.cand.provider.name, 0, "timeout: no answer within the call's deadline"), attempts);
       }
-      throw engine.exhausted(attempts, this.providers, nowS());
+      throw verdict ?? engine.exhausted(attempts, this.providers, nowS());
     } finally {
       abandon(null);
     }
@@ -614,6 +631,7 @@ export class FreeLLM {
         }
         const t = chunkText(chunk);
         if (t) return { gen, items: [t], done: false, firstMs: (nowS() - t0) * 1000 };
+        if (hasOutput(chunk)) cand.aliveAt = nowS(); // reasoning before the answer: alive
       }
     } catch (e) {
       await gen.return(undefined).catch(() => {});
