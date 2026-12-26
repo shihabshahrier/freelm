@@ -356,11 +356,15 @@ class _BaseClient:
         return engine.exhausted(attempts, self.providers, time.monotonic())
 
     # -- the race: one attempt at a time, plus a hedge when it's slow --------
-    def _pick(self, req: Any, tried: set, attempts: List, running: int, now: float) -> Optional[Candidate]:
-        """The next candidate to start (its rpm token reserved), or None."""
-        while len(attempts) + running < self.max_attempts:
+    def _pick(self, req: Any, tried: set, attempts: List, running: Dict[Any, Tuple[Candidate, float]],
+              now: float) -> Optional[Candidate]:
+        """The next candidate to start (its rpm token reserved), or None. With an
+        attempt still running, this is its hedge: see ``engine.select_candidate``."""
+        busy = {c.provider.name for c, _t0 in running.values()}
+        while len(attempts) + len(running) < self.max_attempts:
             cand = engine.select_candidate(
-                self.providers, self.strategy, self._rr, req.model, tried, now, engine.rejected_by(attempts)
+                self.providers, self.strategy, self._rr, req.model, tried, now, engine.rejected_by(attempts),
+                engine.avoid_reasoning(req), busy,
             )
             if cand is None:
                 return None
@@ -369,13 +373,17 @@ class _BaseClient:
                 return cand
         return None
 
-    def _hedge_at(self, running: Dict[Any, Tuple[Candidate, float]], stream: bool) -> Optional[float]:
-        """When the single running attempt gets a parallel hedge (monotonic), or None."""
+    def _hedge_at(self, running: Dict[Any, Tuple[Candidate, float]], stream: bool,
+                  deadline: Optional[float]) -> Optional[float]:
+        """When the single running attempt gets a parallel hedge (monotonic), or
+        None. A stream that is thinking out loud is not stalled, and a second
+        request would only spend quota (a one-at-a-time free tier refuses it),
+        so it gets more patience, within bounds: see ``engine.hedge_time``."""
         if len(running) != 1:
             return None
         ((cand, t0),) = running.values()
         d = engine.hedge_delay(cand, self.hedge, stream)
-        return None if d is None else t0 + d
+        return None if d is None else engine.hedge_time(t0, cand.alive_at, d, deadline)
 
     def _settle(self, cand: Candidate, fut: Any, attempts: List) -> Tuple[bool, Any]:
         """Outcome of a finished attempt: ``(True, result)``, or ``(False, None)``
@@ -509,14 +517,17 @@ class FreeLLM(_BaseClient):
         tried: set = set()
         running: Dict[Any, Tuple[Candidate, float]] = {}
         blocked = False  # a hedge was due but no candidate was ready
+        verdict: Optional[ProviderError] = None  # ends the call once nothing is still running
         try:
             while True:
                 now = time.monotonic()
                 if deadline is not None and now >= deadline:
                     break
-                hedge_at = None if blocked else self._hedge_at(running, stream)
+                if verdict is not None and not running:
+                    raise verdict
+                hedge_at = None if blocked or verdict is not None else self._hedge_at(running, stream, deadline)
                 if not running or (hedge_at is not None and now >= hedge_at):
-                    cand = self._pick(req, tried, attempts, len(running), now)
+                    cand = self._pick(req, tried, attempts, running, now)
                     if cand is not None:
                         self._emit("hedge" if running else "attempt", cand=cand, attempt=len(attempts) + len(running) + 1)
                         if not self.hedge:  # sequential: no threads at all
@@ -548,12 +559,24 @@ class FreeLLM(_BaseClient):
                 for f in done:
                     cand, t0 = running.pop(f)
                     blocked = False
-                    ok, result = self._settle(cand, f, attempts)
+                    try:
+                        ok, result = self._settle(cand, f, attempts)
+                    except ProviderError as exc:
+                        if not running:
+                            raise
+                        # The request was rejected often enough to end the call, but an
+                        # attempt on a provider that took it is still running, and its
+                        # answer counts. Start nothing new; raise if it fails too.
+                        if verdict is None:
+                            verdict = exc
+                            if deadline is None:  # no timeout to end the wait: it is bounded anyway
+                                deadline = time.monotonic() + engine.REJECTED_PATIENCE
+                        continue
                     if ok:
                         self._abandon(running, t0, cleanup)
                         return cand, result, attempts
             self._timed_out(running, attempts)
-            raise self._exhausted(attempts)
+            raise verdict if verdict is not None else self._exhausted(attempts)
         finally:
             self._abandon(running, None, cleanup)
 
@@ -625,6 +648,8 @@ class FreeLLM(_BaseClient):
                 text = _chunk_text(chunk)
                 if text:
                     return gen, [text], False, (time.monotonic() - t0) * 1000.0
+                if _has_output(chunk):
+                    cand.alive_at = time.monotonic()  # reasoning before the answer: alive
         except BaseException:
             gen.close()
             raise
@@ -739,14 +764,17 @@ class AsyncFreeLLM(_BaseClient):
         tried: set = set()
         running: Dict[Any, Tuple[Candidate, float]] = {}
         blocked = False
+        verdict: Optional[ProviderError] = None
         try:
             while True:
                 now = time.monotonic()
                 if deadline is not None and now >= deadline:
                     break
-                hedge_at = None if blocked else self._hedge_at(running, stream)
+                if verdict is not None and not running:
+                    raise verdict
+                hedge_at = None if blocked or verdict is not None else self._hedge_at(running, stream, deadline)
                 if not running or (hedge_at is not None and now >= hedge_at):
-                    cand = self._pick(req, tried, attempts, len(running), now)
+                    cand = self._pick(req, tried, attempts, running, now)
                     if cand is not None:
                         self._emit("hedge" if running else "attempt", cand=cand, attempt=len(attempts) + len(running) + 1)
                         if not self.hedge:  # sequential
@@ -778,12 +806,24 @@ class AsyncFreeLLM(_BaseClient):
                 for f in done:
                     cand, t0 = running.pop(f)
                     blocked = False
-                    ok, result = self._settle(cand, f, attempts)
+                    try:
+                        ok, result = self._settle(cand, f, attempts)
+                    except ProviderError as exc:
+                        if not running:
+                            raise
+                        # The request was rejected often enough to end the call, but an
+                        # attempt on a provider that took it is still running, and its
+                        # answer counts. Start nothing new; raise if it fails too.
+                        if verdict is None:
+                            verdict = exc
+                            if deadline is None:  # no timeout to end the wait: it is bounded anyway
+                                deadline = time.monotonic() + engine.REJECTED_PATIENCE
+                        continue
                     if ok:
                         self._abandon(running, t0, cleanup)
                         return cand, result, attempts
             self._timed_out(running, attempts)
-            raise self._exhausted(attempts)
+            raise verdict if verdict is not None else self._exhausted(attempts)
         finally:
             self._abandon(running, None, cleanup)
 
@@ -848,6 +888,8 @@ class AsyncFreeLLM(_BaseClient):
                 text = _chunk_text(chunk)
                 if text:
                     return gen, [text], False, (time.monotonic() - t0) * 1000.0
+                if _has_output(chunk):
+                    cand.alive_at = time.monotonic()  # reasoning before the answer: alive
         except BaseException:
             await gen.aclose()
             raise

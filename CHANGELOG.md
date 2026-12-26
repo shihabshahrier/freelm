@@ -3,6 +3,88 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.7.8] - 2026-12-26
+
+Found by running the released 0.7.7 against the live free tiers, one
+provider at a time.
+
+### Fixed
+- **A stream that is thinking gets time to finish.** A thinking model
+  streams its reasoning before its answer. A text stream (`stream()`,
+  `astream()`) counted only answer text as a sign of life, so once the
+  hedge delay passed (3 seconds on a key with no history) it started a
+  second request on the next model while the first was still working.
+  Every such call spent two requests. On a free tier that runs one request
+  at a time (Requesty) the second one was refused with a 429, which put
+  the only key away for a minute, and the calls that followed failed with
+  "none ready". Now each chunk of reasoning restarts the hedge delay. The
+  patience has two bounds: four hedge delays from the start, and a third
+  of the way to the call's `timeout`. After that the stream is raced as
+  before, so a long think still gets a second attempt with time to answer. A stream
+  that goes quiet is hedged after one delay, as before. The cost: where a
+  second provider would have answered sooner, the first text now arrives
+  when the thinking model finishes or its patience ends, not one hedge
+  delay in. Raw streams (`stream_chunks()`, the gateway) are unchanged:
+  they already treat reasoning as output. Python and Node.
+- **A "concurrent requests" 429 rests the key for 2 seconds, not 60.** The
+  key is free again the moment the running request ends. If it is refused
+  again right after that rest, the provider is still counting a request
+  nobody is waiting for (seen live on Requesty, where it cleared after
+  about two minutes), and the key rests 30 seconds at a time. A retry
+  time sent by the provider still wins, and a provider that scopes its
+  429s to one model (OpenRouter's shared pool, Gemini, Groq, Z.ai) is
+  handled as before. Python and Node.
+- **A hedge goes to another provider.** Keys rotate between picks, so
+  when a provider with two or more keys hung, its hedge went to that same
+  provider's next key, both attempts hung, and the call failed at its
+  `timeout` (60 seconds by default) with other providers idle. A hedge now
+  goes to a provider that has no attempt of this call running, when one is
+  ready. That can be a provider with a lower `priority`, or a later model
+  in a fallback chain; the first attempt keeps running, and whichever
+  answers first wins. With a single provider the hedge goes to the next
+  key or model, as before. This one is older than 0.7.7. Python and Node.
+- **Two rejections no longer throw away an attempt that is still
+  running.** When two providers answer 400 for the same request, freelm
+  raises the error: the request is taken to be the caller's mistake. It
+  did that even while an earlier attempt was still working on a provider
+  that had accepted the request (a parameter only that provider supports,
+  say), and its answer was lost. Now that attempt is allowed to finish.
+  Its answer is returned; the error is raised only if it fails too, or
+  when the call's `timeout` passes (after a minute, for a client with no
+  `timeout`). Nothing new is started meanwhile. Also older than 0.7.7.
+  Python and Node.
+- **The first capped request of a session starts on a model that does not
+  think.** With a cap under 1,024 tokens a thinking model can spend all of
+  it on reasoning and return empty text with `finish_reason: "length"`. A
+  new client tries providers in the order given, and `from_env` lists
+  OpenRouter first, where every free model thinks (checked 2026-12-26; the
+  same holds for Requesty). So a first call with a small `max_tokens`
+  could come back empty. Now, under the default `smart` strategy, when two
+  providers have the same `priority` and no latency sample tells them
+  apart, the one whose first model is tagged `reasoning` goes second. It
+  is a tiebreak and nothing more: a latency sample, a `priority`, a
+  `prefer` match and every other strategy keep their say, a provider's own
+  model order is untouched, and failover is unchanged. It applies to `auto`
+  and `chat`, alone or with `tools` or `vision`; a concrete model id, a
+  fallback chain (an unlisted id sent to `/v1/chat/completions` becomes
+  one), a size such as `chat:fast`, the `reasoning` alias and a request
+  that sets `reasoning`, `reasoning_effort` or `thinking` are left alone.
+  A thinking model put first with `ModelSpec(priority=)` is not exempt
+  the way a `prefer` match is. Once providers have been measured the
+  fastest goes first as before, thinking or not; a sample is kept for ten
+  minutes, so after that long without a call the tie is back. If the
+  plain provider's first model is benched or its key is resting, the
+  thinking model still answers, and if every model in the pool thinks
+  nothing changes. There, leave `max_tokens` unset or give it 1,024 or
+  more. Python and Node.
+
+### Changed
+- README: the note on thinking models said `auto` avoids empty replies and
+  that 128 tokens are enough. Neither held across providers; it now says
+  what the router does and when a cap is still too small. The top of the
+  README is a list, with links to the docs, the free-tier limits and the
+  error reference. PyPI's Documentation link points at the docs page.
+
 ## [0.7.7] - 2026-12-26
 
 ### Fixed

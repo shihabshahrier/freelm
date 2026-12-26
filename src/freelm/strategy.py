@@ -25,6 +25,9 @@ class Candidate:
     provider: Any  # providers.base.Provider
     key: Any       # _keys.KeyState
     model: str
+    # monotonic time of this attempt's last sign of life before its first text
+    # (a thinking model streaming its reasoning); 0.0 = none. Read by the hedge.
+    alive_at: float = 0.0
 
 
 def routable(
@@ -55,12 +58,25 @@ def routable(
     return out, guard
 
 
+def _leads_with_thinker(p: Any, models: List[str]) -> bool:
+    """Would ``p`` answer first with a model tagged ``reasoning``? Not counted
+    when the caller put that model first through ``prefer``."""
+    first = models[0]
+    spec = next((m for m in p.models if m.id == first), None)
+    if spec is None or "reasoning" not in spec.tags:
+        return False
+    ids = {m.id for m in p.models}
+    # same matching as Provider._apply_prefer: an exact id, else a substring
+    return not any(first == pat or (pat not in ids and pat.lower() in first.lower()) for pat in p.prefer)
+
+
 def order_candidates(
     providers: List[Any],
     alias: Union[str, Sequence[str]],
     now: float,
     strategy: str,
     rr: Dict[str, int],
+    avoid_reasoning: bool = False,
 ) -> List[Candidate]:
     """Ordered list of (provider, key, model) candidates to try.
 
@@ -69,6 +85,13 @@ def order_candidates(
     tried before any provider's second model. This guarantees failover reaches
     every provider quickly instead of burning all attempts on one provider's
     many (possibly throttled) models.
+
+    ``avoid_reasoning`` (a request whose output cap a thinking model could
+    spend before it answers) adds one tiebreak under ``smart``: of two providers
+    with the same priority and the same expected latency (as a rule, both
+    unmeasured), the one that would answer with a model tagged ``reasoning``
+    goes second. Nothing else moves: not a priority tier, not a latency sample,
+    not the order of a provider's own models, not the interleave.
     """
     provs = list(providers)
 
@@ -91,6 +114,10 @@ def order_candidates(
         provs.sort(key=lambda p: p.priority)
 
     routes, guard = routable(provs, alias)
+    if avoid_reasoning and strategy == SMART:
+        # stable, and `routes` is already in (priority, expected latency) order,
+        # so only providers that tie on both can change places
+        routes.sort(key=lambda r: (r[0].priority, r[0].expected_latency(now), _leads_with_thinker(*r)))
 
     # Build each provider's own ordered sublist (rotated keys, then models).
     # NB: benched models keep their rank slot here and are skipped at selection

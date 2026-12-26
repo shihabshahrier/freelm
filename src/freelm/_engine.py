@@ -9,6 +9,9 @@ from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, 
 
 from ._backoff import compute_delay
 from .errors import (
+    CONCURRENCY_RETRY,
+    CONCURRENCY_STUCK_RETRY,
+    CONCURRENCY_STUCK_WINDOW,
     AuthError,
     BadRequest,
     ModelNotFound,
@@ -18,6 +21,7 @@ from .errors import (
     RateLimited,
     Transient,
 )
+from .registry import is_virtual
 from .strategy import Candidate, order_candidates, routable
 
 TriedKey = Tuple[str, str, str]
@@ -30,12 +34,63 @@ MODEL_THROTTLE_TTL = 60.0
 MODEL_OVERLOAD_TTL = 30.0
 # A request rejected (BadRequest) by this many distinct providers is a caller bug.
 REJECTIONS_TO_RAISE = 2
+# ... unless an attempt of the call is still running: that one may finish first.
+# A call with a timeout waits until its deadline; one without waits this long (s).
+REJECTED_PATIENCE = 60.0
 # Hedging: an attempt still running after this long gets a parallel one on the
 # next candidate, and the first answer wins. Adaptive: 3x the key's latency
 # average, clamped — (floor, cap, unmeasured) in seconds. Streams race to the
 # first token, so they hedge sooner than whole responses.
 HEDGE_STREAM = (1.5, 6.0, 3.0)
 HEDGE_CHAT = (4.0, 12.0, 6.0)
+# A thinking model spends output tokens on its reasoning before it answers, so
+# an output cap below this can be used up before any answer text exists. Such a
+# request tries the models that don't think first (see ``avoid_reasoning``).
+THINKING_ROOM = 1024
+# request fields that ask for reasoning or steer it: the caller knows about it
+_REASONING_PARAMS = ("reasoning", "reasoning_effort", "thinking", "include_reasoning")
+# aliases that leave the choice to the router: `auto` / `chat`, alone or with a
+# hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
+# preference, which the reordering must not outrank.
+_OPEN_ALIASES = frozenset({"auto", "chat", "default", "tools", "vision"})
+# A stream that is thinking out loud is alive, so its hedge waits: the delay
+# counts from its last chunk. Not without end: this many hedge delays after the
+# start (and no later than a third of the way to the call's deadline) it is
+# hedged anyway, so a long think is still raced and the second attempt keeps
+# two thirds of the time to answer.
+THINKING_PATIENCE = 4.0
+
+
+def hedge_time(t0: float, alive_at: float, delay: float, deadline: Optional[float]) -> float:
+    """When (monotonic) an attempt started at ``t0`` gets its hedge. ``alive_at``
+    is its last sign of life before any answer text; at or before ``t0`` = none."""
+    if alive_at <= t0:
+        return t0 + delay
+    latest = t0 + THINKING_PATIENCE * delay
+    if deadline is not None:
+        latest = min(latest, t0 + (deadline - t0) / 3.0)
+    return min(alive_at + delay, max(t0 + delay, latest))
+
+
+def avoid_reasoning(req: Any) -> bool:
+    """Should this request try non-thinking models first?
+
+    Yes when the caller capped the output below ``THINKING_ROOM``, left the
+    choice of model to the router (``auto`` / ``chat``, alone or with ``tools``
+    / ``vision``) and said nothing about reasoning. A concrete model id, a
+    fallback chain, a size and the ``reasoning`` alias are the caller's own
+    choice and keep their order."""
+    cap = req.max_tokens
+    if cap is None:
+        cap = req.extra.get("max_completion_tokens")
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap < THINKING_ROOM:
+        return False
+    if any(k in req.extra for k in _REASONING_PARAMS):
+        return False
+    alias = req.model
+    if not isinstance(alias, str) or not is_virtual(alias):
+        return False
+    return set(alias.strip().lower().split(":")) <= _OPEN_ALIASES
 
 
 def hedge_delay(cand: Candidate, setting: Union[bool, float, None], stream: bool) -> Optional[float]:
@@ -61,19 +116,31 @@ def select_candidate(
     tried: Set[TriedKey],
     now: float,
     skip: Collection[str] = (),
+    avoid_reasoning: bool = False,
+    busy: Collection[str] = (),
 ) -> Optional[Candidate]:
     """First ready candidate not already tried this call, in strategy order.
-    ``skip`` holds provider names that already rejected this request."""
-    for c in order_candidates(providers, alias, now, strategy, rr):
+    ``skip`` holds provider names that already rejected this request;
+    ``avoid_reasoning`` is the tiebreak described in ``order_candidates``.
+
+    ``busy`` holds the providers with an attempt of this call still running.
+    A hedge goes to another provider when one is ready: keys rotate between
+    picks, so the plain order would race a hung provider against its own next
+    key. With nowhere else to go, it is the first ready candidate as before."""
+    fallback: Optional[Candidate] = None
+    for c in order_candidates(providers, alias, now, strategy, rr, avoid_reasoning):
         if c.provider.name in skip:
             continue
         if (c.provider.name, c.key.key, c.model) in tried:
             continue
         if not c.provider.model_ready(c.model, now) or not c.key.model_ready(c.model, now):
             continue  # benched model (for everyone, or just for this key)
-        if c.key.ready(now):
+        if not c.key.ready(now):
+            continue
+        if c.provider.name not in busy:
             return c
-    return None
+        fallback = fallback or c
+    return fallback
 
 
 def forget_recovered(providers: List[Any], tried: Set[TriedKey], now: float) -> Set[TriedKey]:
@@ -230,6 +297,15 @@ def apply_error(cand: Candidate, exc: ProviderError, now: float) -> None:
             # the key and this model on other keys stay usable
             k.bench_model(cand.model, until)
             k.last_error = "rate_limited:model"
+        elif getattr(exc, "busy", False):
+            # requests in flight at once, not a quota (see CONCURRENCY_RETRY).
+            # Refused again soon after that rest ended: the provider still
+            # counts a request nobody is waiting for, so look again later. A
+            # refusal while the key is still resting is just a second attempt
+            # that was already on its way, and an old marker means nothing.
+            again = (k.last_error == "rate_limited:busy" and 0.0 < k.cooldown_until <= now
+                     and now - k.cooldown_until < CONCURRENCY_STUCK_WINDOW)
+            _rest(k, now + (CONCURRENCY_STUCK_RETRY if again else CONCURRENCY_RETRY), "rate_limited:busy")
         else:
             _rest(k, now + (wait if wait is not None else 60.0), "rate_limited")
     elif isinstance(exc, ModelNotFound):

@@ -3,6 +3,9 @@ import { computeDelay } from "./backoff.js";
 import {
   AuthError,
   BadRequest,
+  CONCURRENCY_RETRY,
+  CONCURRENCY_STUCK_RETRY,
+  CONCURRENCY_STUCK_WINDOW,
   ModelNotFound,
   NoProvidersAvailable,
   ProviderError,
@@ -10,6 +13,7 @@ import {
   RateLimited,
   Transient,
 } from "./errors.js";
+import { isVirtual } from "./registry.js";
 import { Candidate, orderCandidates, routable } from "./strategy.js";
 
 /** How long a retired model (404/410 "gone") stays benched before we try it again. */
@@ -20,12 +24,54 @@ export const MODEL_THROTTLE_TTL = 60;
 export const MODEL_OVERLOAD_TTL = 30;
 /** A request rejected (BadRequest) by this many distinct providers is a caller bug. */
 export const REJECTIONS_TO_RAISE = 2;
+// ... unless an attempt of the call is still running: that one may finish first.
+// A call with a timeout waits until its deadline; one without waits this long (s).
+export const REJECTED_PATIENCE = 60;
 /** Hedging: an attempt still running after this long gets a parallel one on the
  * next candidate, and the first answer wins. Adaptive: 3x the key's latency
  * average, clamped — [floor, cap, unmeasured] in seconds. Streams race to the
  * first token, so they hedge sooner than whole responses. */
 export const HEDGE_STREAM: readonly [number, number, number] = [1.5, 6, 3];
 export const HEDGE_CHAT: readonly [number, number, number] = [4, 12, 6];
+/** A thinking model spends output tokens on its reasoning before it answers, so
+ * an output cap below this can be used up before any answer text exists. Such
+ * a request tries the models that don't think first (see `avoidReasoning`). */
+export const THINKING_ROOM = 1024;
+/** Request fields that ask for reasoning or steer it: the caller knows about it. */
+const REASONING_PARAMS = ["reasoning", "reasoning_effort", "thinking", "include_reasoning"];
+/** Aliases that leave the choice to the router: `auto` / `chat`, alone or with a
+ * hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
+ * preference, which the reordering must not outrank. */
+const OPEN_ALIASES = new Set(["auto", "chat", "default", "tools", "vision"]);
+/** A stream that is thinking out loud is alive, so its hedge waits: the delay
+ * counts from its last chunk. Not without end: this many hedge delays after the
+ * start (and no later than a third of the way to the call's deadline) it is
+ * hedged anyway, so a long think is still raced and the second attempt keeps
+ * two thirds of the time to answer. */
+export const THINKING_PATIENCE = 4;
+
+/** When (monotonic s) an attempt started at `t0` gets its hedge. `aliveAt` is
+ * its last sign of life before any answer text; at or before `t0` = none. */
+export function hedgeTime(t0: number, aliveAt: number, delay: number, deadline: number | null): number {
+  if (aliveAt <= t0) return t0 + delay;
+  let latest = t0 + THINKING_PATIENCE * delay;
+  if (deadline !== null) latest = Math.min(latest, t0 + (deadline - t0) / 3);
+  return Math.min(aliveAt + delay, Math.max(t0 + delay, latest));
+}
+
+/** Should this request try non-thinking models first? Yes when the caller
+ * capped the output below `THINKING_ROOM`, left the choice of model to the
+ * router (`auto` / `chat`, alone or with `tools` / `vision`) and said nothing
+ * about reasoning. A concrete model id, a fallback chain, a size and the
+ * `reasoning` alias are the caller's own choice and keep their order. */
+export function avoidReasoning(req: { model: string | string[]; params: Record<string, any> }): boolean {
+  const cap = req.params.max_tokens ?? req.params.max_completion_tokens;
+  if (typeof cap !== "number" || !(cap > 0 && cap < THINKING_ROOM)) return false;
+  if (REASONING_PARAMS.some((k) => k in req.params)) return false;
+  const alias = req.model;
+  if (typeof alias !== "string" || !isVirtual(alias)) return false;
+  return alias.trim().toLowerCase().split(":").every((part) => OPEN_ALIASES.has(part));
+}
 
 /** Seconds after which a still-running attempt on `c` gets a parallel hedge,
  * or null. `setting` is the client's `hedge`: true = adaptive, a number = fixed
@@ -55,14 +101,23 @@ export function selectCandidate(
   tried: Set<string>,
   now: number,
   skip: Set<string> = new Set(),
+  avoidReasoning = false,
+  busy: Set<string> = new Set(),
 ): Candidate | null {
-  for (const c of orderCandidates(providers, alias, now, strategy, rr)) {
+  // `busy`: the providers with an attempt of this call still running. A hedge
+  // goes to another provider when one is ready: keys rotate between picks, so
+  // the plain order would race a hung provider against its own next key. With
+  // nowhere else to go, it is the first ready candidate as before.
+  let fallback: Candidate | null = null;
+  for (const c of orderCandidates(providers, alias, now, strategy, rr, avoidReasoning)) {
     if (skip.has(c.provider.name)) continue;
     if (tried.has(triedKey(c))) continue;
     if (!c.provider.modelReady(c.model, now) || !c.key.modelReady(c.model, now)) continue; // benched (for all, or this key)
-    if (c.key.ready(now)) return c;
+    if (!c.key.ready(now)) continue;
+    if (!busy.has(c.provider.name)) return c;
+    fallback ??= c;
   }
-  return null;
+  return fallback;
 }
 
 /** Drop tried entries whose key is ready again (so a cooled key can be retried after a wait). */
@@ -223,7 +278,19 @@ export function applyError(c: Candidate, exc: ProviderError, now: number): void 
       k.benchModel(c.model, until);
       k.lastError = "rate_limited:model";
     } else {
-      rest(k, now + (exc.retryAfter ?? 60), "rate_limited");
+      if (exc.busy) {
+        // requests in flight at once, not a quota (see CONCURRENCY_RETRY).
+        // Refused again soon after that rest ended: the provider still counts
+        // a request nobody is waiting for, so look again later. A refusal
+        // while the key is still resting is just a second attempt that was
+        // already on its way, and an old marker means nothing.
+        const again =
+          k.lastError === "rate_limited:busy" &&
+          k.cooldownUntil > 0 &&
+          k.cooldownUntil <= now &&
+          now - k.cooldownUntil < CONCURRENCY_STUCK_WINDOW;
+        rest(k, now + (again ? CONCURRENCY_STUCK_RETRY : CONCURRENCY_RETRY), "rate_limited:busy");
+      } else rest(k, now + (exc.retryAfter ?? 60), "rate_limited");
     }
   } else if (exc instanceof ModelNotFound) {
     k.lastError = "model_missing"; // don't penalise the key for a bad model id

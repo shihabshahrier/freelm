@@ -72,10 +72,18 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `timeout` deadline. The loop is a **race** (`_race`/`race`): one attempt at a
   time, plus at most one parallel *hedge* when the running attempt outlives
   `engine.hedge_delay` (3x the key's latency EWMA, clamped; `HEDGE_STREAM` /
-  `HEDGE_CHAT`); first success wins, losers are cancelled (async task /
+  `HEDGE_CHAT`), on a provider that has no attempt of this call running
+  when one is ready (`select_candidate(busy=)`: keys rotate between picks,
+  so the plain order raced a hung provider against its own next key); first
+  success wins, losers are cancelled (async task /
   AbortController; sync: daemon thread, result released when it lands) and an
   earlier-started loser is marked slow (`apply_slow`). All key/engine state
-  changes happen on the caller's thread/task — workers only do HTTP. A stream
+  changes happen on the caller's thread/task — workers only do HTTP (one
+  exception, attempt-local: a text stream's worker stamps `Candidate.alive_at`
+  / `aliveAt` on every chunk that carries reasoning, and `engine.hedge_time`
+  counts the hedge delay from that stamp, at most `THINKING_PATIENCE` delays
+  after the start and no later than a third of the way to the deadline; a quiet stream
+  is hedged after one delay). A stream
   races to its first emittable item (`_open`/`openStream`), then the winner's
   generator continues on the caller. Attempts still running at the deadline are
   recorded as `Transient` timeouts (so the key cools). Default strategy is
@@ -102,13 +110,28 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `ModelNotFound(gone=False)`, next model; any other 4xx (incl. OpenRouter
   moderation 403) → `BadRequest`: skip that *provider*, no breaker penalty,
   and raise only once 2 distinct providers rejected the request (or every
-  attempt was a rejection). `{"error": ...}` bodies/SSE frames delivered with
+  attempt was a rejection). While another attempt of the call is still
+  running, that raise waits for it (`verdict` in `_race` / `race`): its
+  answer wins, nothing new starts, and the rejection is raised if it fails
+  or the deadline passes (a call with no deadline gets `REJECTED_PATIENCE`,
+  60 s). `{"error": ...}` bodies/SSE frames delivered with
   HTTP 200 are classified like the status they carry. Exhaustion raises
   `NoProvidersAvailable(attempts, status)` with one explanation line per
   provider. A key's cooldown deadline is set only through `_rest` (`rest` in
   Node), which never shortens a rest already set. Groq's JSON-mode 400
   `json_validate_failed` is a `BadRequest` on purpose (see the note beside
-  `_TOOL_GENERATION_HINTS`).
+  `_TOOL_GENERATION_HINTS`). A 429 that says "concurrent requests" (Requesty's
+  free tier runs one request at a time) is `RateLimited.busy`: a key-scoped
+  one rests the key `CONCURRENCY_RETRY` seconds, or `CONCURRENCY_STUCK_RETRY`
+  when refused again soon after that rest ended. `engine.avoid_reasoning(req)`
+  is true for `auto` / `chat` (alone or with `tools` / `vision`) with an output
+  cap under `THINKING_ROOM`. Under `smart` it adds one tiebreak in
+  `order_candidates`: of two providers with the same priority and expected
+  latency, the one that leads with a model tagged `reasoning` goes second.
+  Keep it a tiebreak. Two wider versions were withdrawn in review: sorting
+  all plain models first undid the breadth-first interleave (a hung provider
+  was hedged with its own second model), and sorting inside each rank
+  overrode the latency samples, so `smart` never left a hung provider.
 - **Model benching** has two levels: provider-wide (`Provider.bench_model`,
   for causes that hit everyone — retired 410/"end of life", OpenRouter
   `rate_limit_scope == "upstream"`, model-scoped overload 5xx) and per key

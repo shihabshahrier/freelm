@@ -10,6 +10,11 @@
 [![npm](https://img.shields.io/npm/v/freelm?label=npm)](https://www.npmjs.com/package/freelm)
 [![CI](https://github.com/shihabshahrier/freelm/actions/workflows/js-ci.yml/badge.svg)](https://github.com/shihabshahrier/freelm/actions/workflows/js-ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/shihabshahrier/freelm/blob/main/LICENSE)
+[![npm downloads](https://img.shields.io/npm/dm/freelm?label=npm%20downloads)](https://www.npmjs.com/package/freelm)
+
+[Quick start](#start-in-60-seconds) · [Claude Code](#claude-code-on-free-models) · [Codex CLI](#codex-cli-on-free-models) ·
+[Providers](#providers--environment) · [FAQ](#faq) ·
+[Docs](https://shahriarlabs.com/products/freelm/docs/) · [Free-tier limits](https://shahriarlabs.com/products/freelm/free-tiers/) · [Error reference](https://shahriarlabs.com/products/freelm/errors/)
 
 **freelm turns the free tiers of Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, Z.ai, Cohere, Requesty and
 NVIDIA NIM into one OpenAI-compatible LLM — in your TypeScript code, or as a local `/v1` endpoint for any tool (`npx freelm serve`).**

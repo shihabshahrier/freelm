@@ -39,6 +39,8 @@ export class AuthError extends ProviderError {
 /** 429 — rotate to another key/provider. `scope` "key" cools the key; "model"
  * benches only the throttled model (e.g. Gemini/Groq per-model quotas). */
 export class RateLimited extends ProviderError {
+  /** A 429 about requests in flight at once: not a quota, see `CONCURRENCY_RETRY`. */
+  busy = false;
   constructor(provider: string, status: number, detail = "", retryAfter: number | null = null, scope: ErrorScope = "key") {
     super(provider, status, detail, true, retryAfter, false, scope);
   }
@@ -188,6 +190,19 @@ export const KEY_LIMIT_MAX_REST = 3600;
 const MONTHLY_HINTS = ["/ month", "per month", "monthly limit", "monthly quota"];
 const DAILY_HINTS = ["per day", "per-day", "daily free allocation", "daily limit", "daily quota"];
 export const DAILY_QUOTA_RETRY = 3600;
+/** A 429 about requests in flight at once (Requesty's free tier allows one). The
+ * key is free again the moment the running request ends, so without a retry
+ * time it rests for a moment, not for the default minute: a hedge on the key
+ * that is already busy runs into this while the first request is still fine.
+ * Refused again within CONCURRENCY_STUCK_WINDOW of that rest ending, the
+ * provider still counts a request nobody is waiting for (seen live: it cleared
+ * after about two minutes), so the key then rests longer instead of being
+ * asked every 2 s. Only a key-scoped refusal is treated this way: a provider
+ * that scopes its 429s to a model keeps its usual bench. */
+const CONCURRENCY_HINTS = ["concurrent requests"];
+export const CONCURRENCY_RETRY = 2;
+export const CONCURRENCY_STUCK_RETRY = 30;
+export const CONCURRENCY_STUCK_WINDOW = 60;
 // Gemini names the violated quota (quotaId "GenerateRequestsPerDayPerProjectPerModel-
 // FreeTier") but still suggests a ~30 s retryDelay; for a daily cap that just
 // burns requests, so a PerDay quota id rests for at least DAILY_QUOTA_RETRY.
@@ -239,7 +254,10 @@ export function classify(status: number, headers: Record<string, string> | null 
     if (has(low, MONTHLY_HINTS)) return new QuotaExhausted(provider, status, msg);
     if (retryAfter === null && has(low, DAILY_HINTS)) retryAfter = DAILY_QUOTA_RETRY;
     else if (has(low, DAILY_QUOTA_IDS)) retryAfter = Math.max(retryAfter ?? 0, DAILY_QUOTA_RETRY);
-    return new RateLimited(provider, status, msg, retryAfter);
+    const busy = retryAfter === null && has(low, CONCURRENCY_HINTS);
+    const err = new RateLimited(provider, status, msg, retryAfter);
+    err.busy = busy;
+    return err;
   }
   if (TRANSIENT_STATUS.has(status) || (status >= 500 && status <= 599)) return new Transient(provider, status, msg, retryAfter);
   if (GONE_STATUS.has(status)) {

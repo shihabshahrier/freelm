@@ -11,15 +11,27 @@
 [![npm](https://img.shields.io/npm/v/freelm?label=npm)](https://www.npmjs.com/package/freelm)
 [![CI](https://github.com/shihabshahrier/freelm/actions/workflows/ci.yml/badge.svg)](https://github.com/shihabshahrier/freelm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/shihabshahrier/freelm/blob/main/LICENSE)
+[![Python versions](https://img.shields.io/pypi/pyversions/freelm?label=Python)](https://pypi.org/project/freelm/)
+[![PyPI downloads](https://img.shields.io/pypi/dm/freelm?label=PyPI%20downloads)](https://pypistats.org/packages/freelm)
+[![npm downloads](https://img.shields.io/npm/dm/freelm?label=npm%20downloads)](https://www.npmjs.com/package/freelm)
+
+[Quick start](#start-in-60-seconds) · [Any OpenAI-compatible tool](#use-free-llms-in-any-openai-compatible-tool) ·
+[Claude Code](#claude-code-on-free-models) · [Codex CLI](#codex-cli-on-free-models) ·
+[Providers](#free-providers) · [Models](#choosing-models) · [FAQ](#faq) ·
+[Docs](https://shahriarlabs.com/products/freelm/docs/) · [Free-tier limits](https://shahriarlabs.com/products/freelm/free-tiers/) · [Error reference](https://shahriarlabs.com/products/freelm/errors/)
 
 **freelm turns the free tiers of Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, NVIDIA NIM, Z.ai,
 Cohere, Requesty and Kilo into one OpenAI-compatible LLM — in your Python or TypeScript code, or as a local `/v1` endpoint for any tool.**
-A free-only, lightweight alternative to LiteLLM or an OpenRouter account: it rotates your keys, falls back across
-providers on rate limits, outages and retired models, races a slow provider against the next one (a hung provider
-costs ~6 s, not a 60 s failure — [measured](https://github.com/shihabshahrier/freelm/tree/main/benchmarks)), and
-discovers which models are free today. A library, not a server to babysit: your own free keys go straight to each
-provider — no relay, dashboard or admin port, one runtime dependency in Python and none in Node — and the CLI even
-works with **no keys at all**.
+
+A free-only, lightweight alternative to LiteLLM or an OpenRouter account:
+
+- **Rotates your keys** and falls back across providers on rate limits, outages and retired models.
+- **Races a slow provider against the next one**: a hung provider costs ~6 s, not a 60 s failure
+  ([measured](https://github.com/shihabshahrier/freelm/tree/main/benchmarks)).
+- **Discovers which models are free today.**
+- **A library, not a server to babysit**: your own free keys go straight to each provider. No relay, dashboard or
+  admin port, one runtime dependency in Python and none in Node.
+- **No keys needed to try it**: the CLI even works with **no keys at all**.
 
 **New: Claude Code and Codex CLI on free models.** `freelm claude` and `freelm codex` start the real tools against
 your free keys, with one command and nothing written to their config
@@ -297,8 +309,11 @@ and `freelm doctor` tells you what works right now. The built-in model lists wer
 Bias selection with `prefer=["gemini-3.6-flash", "gpt-oss"]` (exact id or substring), order a static list with
 `ModelSpec(priority=)`, or rank providers with `priority=` (lower = first).
 
-> **Thinking models** (gemini-3.6-flash, gpt-oss, ...) can spend a small `max_tokens` budget on hidden reasoning and
-> return empty text — give them ≥ 128 tokens or use `auto`, which prefers non-thinking models.
+> **Thinking models** (gemini-3.6-flash, gpt-oss, nemotron, ...) spend output tokens on hidden reasoning before
+> they answer, so a small `max_tokens` can run out and return empty text. Give them 1,024 tokens or more, or leave
+> `max_tokens` unset. With a smaller cap, a new client using `auto` (or one idle for ten minutes) normally starts
+> with a provider whose first model does not think; once providers have been measured, the fastest leads as always.
+> The free models of OpenRouter and Requesty all think (checked December 2026).
 
 ## Configuration
 
@@ -469,7 +484,7 @@ tier.
 [Changelog](https://github.com/shihabshahrier/freelm/blob/main/CHANGELOG.md) ·
 [Contributing](https://github.com/shihabshahrier/freelm/blob/main/CONTRIBUTING.md) ·
 [Security](https://github.com/shihabshahrier/freelm/blob/main/SECURITY.md) ·
-[Website & docs](https://shahriarlabs.com/products/freelm/) · [PyPI](https://pypi.org/project/freelm/) ·
-[npm](https://www.npmjs.com/package/freelm)
+[Website](https://shahriarlabs.com/products/freelm/) · [Docs](https://shahriarlabs.com/products/freelm/docs/) · [Free-tier limits](https://shahriarlabs.com/products/freelm/free-tiers/) · [Error reference](https://shahriarlabs.com/products/freelm/errors/) ·
+[PyPI](https://pypi.org/project/freelm/) · [npm](https://www.npmjs.com/package/freelm)
 
 MIT © Shahriar Labs
