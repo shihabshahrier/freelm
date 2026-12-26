@@ -27,4 +27,10 @@ export class Cohere extends Provider {
   rateLimitScope(_body: string): ErrorScope {
     return "model"; // trial limits are per model
   }
+
+  /** "none" stopped command-a-reasoning (2026-12-27). command-a-plus thinks too,
+   * and answers 422 to every effort but "high": left alone. */
+  reasoningOff(modelId: string): Record<string, any>[] {
+    return modelId.includes("reasoning") ? [{ reasoning_effort: "none" }] : [];
+  }
 }

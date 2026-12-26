@@ -104,6 +104,7 @@ export function toSpecs(apiModels: any[], freeOnly: boolean): ModelSpec[] {
     if (params.includes("reasoning") || params.includes("include_reasoning") || m.supports_reasoning || REASONING_HINTS.some((h) => low.includes(h))) {
       tags.push("reasoning");
     }
+    if (m.reasoning && typeof m.reasoning === "object" && m.reasoning.mandatory === true) tags.push("always-reasoning"); // OpenRouter: thinking cannot be switched off
     if (inMod.includes("image") || params.includes("vision") || caps.vision || m.supports_vision) tags.push("vision");
 
     specs.push(modelSpec(id, [...new Set(tags)], ctx, isFree(id, m)));

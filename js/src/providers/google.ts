@@ -90,6 +90,17 @@ export class GoogleAIStudio extends Provider {
     const b = (body || "").toLowerCase();
     return b.includes("high demand") || b.includes("overloaded") ? "model" : "key";
   }
+
+  /** "none" stopped the thinking of 3-flash-preview, 3.5-flash and 3.6-flash
+   * (2026-12-27). 3.8-flash, flash-latest and 4-hydrogen answer 400 "Thinking
+   * level MINIMAL is not supported for this model" to it, so "low" follows:
+   * 4-hydrogen answered with it (43 hidden tokens); the other two were not
+   * answering that day, with or without the field. The lite models do not
+   * think: left alone. */
+  reasoningOff(modelId: string): Record<string, any>[] {
+    if (modelId.startsWith("gemini") && !modelId.includes("lite")) return [{ reasoning_effort: "none" }, { reasoning_effort: "low" }];
+    return [];
+  }
 }
 
 export { GoogleAIStudio as Gemini };

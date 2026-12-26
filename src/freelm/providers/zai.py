@@ -12,7 +12,7 @@ by default (``reasoning_content``) — give it room in ``max_tokens``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -42,3 +42,9 @@ class ZAI(Provider):
         # 1302 (this account's concurrency for the model) and 1305 (the model is
         # overloaded) are both about one model; the other models stay usable
         return "model"
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # All three free GLM models think unless told not to, tagged or not
+        # (glm-4.5-flash: 21 seconds and 540 output tokens for a one-number
+        # answer, 1 second and 3 tokens with this field, 2026-12-27).
+        return [{"thinking": {"type": "disabled"}}]

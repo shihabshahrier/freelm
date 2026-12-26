@@ -25,7 +25,7 @@ export class OpenRouter extends Provider {
     modelSpec("google/gemma-4-31b-it:free", ["chat", "large", "tools", "vision", "reasoning"], 262144),
     modelSpec("google/gemma-4-26b-a4b-it:free", ["chat", "fast", "tools", "vision", "reasoning"], 262144),
     modelSpec("particle-ai/particle-1:free", ["chat", "tools", "vision", "reasoning"], 1048576),
-    modelSpec("recursive/flint-v1.1:free", ["chat", "tools", "reasoning"], 262144),
+    modelSpec("recursive/flint-v1.1:free", ["chat", "tools", "reasoning", "always-reasoning"], 262144),
     // OpenRouter's own router across whatever free models are up right now
     modelSpec("openrouter/free", ["chat"], 200000),
   ];
@@ -52,5 +52,17 @@ export class OpenRouter extends Provider {
     // the key instead of hammering it with the next model.
     const b = (body || "").toLowerCase();
     return b.includes("rate-limited upstream") ? "upstream" : "key"; // throttled for everyone, not just this key
+  }
+  /** `reasoning.enabled: false` stopped the thinking of the nemotron models and
+   * of openrouter/free (2026-12-27; the gemma and particle routes were
+   * rate-limited upstream all day and could not be asked). A model the catalog marks
+   * `reasoning.mandatory` (tag "always-reasoning") answers 400 "Reasoning is
+   * mandatory for this endpoint and cannot be disabled"; the lowest effort is
+   * what it takes (flint: 44 reasoning tokens down to 14). */
+  reasoningOff(modelId: string): Record<string, any>[] {
+    const low = { reasoning: { effort: "low" } };
+    const spec = this.models.find((m) => m.id === modelId);
+    if (spec?.tags.includes("always-reasoning")) return [low];
+    return [{ reasoning: { enabled: false } }, low];
   }
 }

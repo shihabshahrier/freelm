@@ -35,4 +35,11 @@ export class ZAI extends Provider {
   rateLimitScope(_body: string): ErrorScope {
     return "model";
   }
+
+  /** All three free GLM models think unless told not to, tagged or not
+   * (glm-4.5-flash: 21 seconds and 540 output tokens for a one-number answer,
+   * 1 second and 3 tokens with this field, 2026-12-27). */
+  reasoningOff(_modelId: string): Record<string, any>[] {
+    return [{ thinking: { type: "disabled" } }];
+  }
 }

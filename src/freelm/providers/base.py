@@ -89,6 +89,8 @@ class Provider:
         # model id -> monotonic ts until which it is benched (retired, or
         # throttled upstream); the router skips benched models.
         self._model_until: Dict[str, float] = {}
+        # model id -> how many of its ``reasoning_off`` options it has refused
+        self._off_step: Dict[str, int] = {}
 
     # -- request shaping -------------------------------------------------
     @property
@@ -113,6 +115,27 @@ class Provider:
         """Last look at the OpenAI-style request body before it is sent, for
         this provider's quirks (default: unchanged)."""
         return body
+
+    # -- thinking off ----------------------------------------------------
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        """Request fields that tell ``model_id`` not to think, best first. A
+        later entry is the fallback for a model that refuses the one before it
+        (usually the lowest effort, for a model that cannot stop). Default:
+        none known, so the request goes out unchanged. Only switches seen
+        working against the live API belong here."""
+        return []
+
+    def off_fields(self, model_id: str) -> Dict[str, Any]:
+        """The thinking-off fields to send to ``model_id`` now ({} = none)."""
+        options = self.reasoning_off(model_id)
+        step = self._off_step.get(model_id, 0)
+        return dict(options[step]) if step < len(options) else {}
+
+    def off_refused(self, model_id: str, fields: Dict[str, Any]) -> None:
+        """``model_id`` answered 400 to ``fields``: use the next option from
+        now on. (Two attempts refused at once move one step, not two.)"""
+        if fields and self.off_fields(model_id) == fields:
+            self._off_step[model_id] = self._off_step.get(model_id, 0) + 1
 
     def resolve_models(self, alias: Union[str, Sequence[str]]) -> List[str]:
         """Resolve an alias — or an ordered list of aliases (per-call fallback

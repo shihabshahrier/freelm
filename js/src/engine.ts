@@ -14,6 +14,7 @@ import {
   Transient,
 } from "./errors.js";
 import { isVirtual } from "./registry.js";
+import { REASONING_PARAMS } from "./types.js";
 import { Candidate, orderCandidates, routable } from "./strategy.js";
 
 /** How long a retired model (404/410 "gone") stays benched before we try it again. */
@@ -38,7 +39,19 @@ export const HEDGE_CHAT: readonly [number, number, number] = [4, 12, 6];
  * a request tries the models that don't think first (see `avoidReasoning`). */
 export const THINKING_ROOM = 1024;
 /** Request fields that ask for reasoning or steer it: the caller knows about it. */
-const REASONING_PARAMS = ["reasoning", "reasoning_effort", "thinking", "include_reasoning"];
+// A 400 or 422 that names one of these, in answer to a request that carried a
+// thinking-off field, is about that field: the model cannot stop thinking, or
+// not that way. It is not the caller's mistake and not a missing capability.
+const SWITCH_HINTS = ["reasoning", "thinking"];
+
+/** Did the provider refuse the thinking-off field itself? (See
+ * `Provider.reasoningOff`: the attempt is then sent again with the next option,
+ * or without one.) */
+export function switchRefused(status: number, body: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  const low = (body || "").toLowerCase();
+  return SWITCH_HINTS.some((h) => low.includes(h));
+}
 /** Aliases that leave the choice to the router: `auto` / `chat`, alone or with a
  * hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
  * preference, which the reordering must not outrank. */

@@ -34,4 +34,10 @@ export class Requesty extends Provider {
     // the catalog mixes paid and free models -> discover free ones only and guard paid ids
     super(keys, { discover: !opts.models, discoverFreeOnly: true, freeOnly: true, ...opts });
   }
+  /** "none" stopped the thinking of the nemotron models (2026-12-27);
+   * gemma-4-31b-it takes it and thinks anyway. OpenRouter's `reasoning.enabled`
+   * is accepted here and ignored. */
+  reasoningOff(_modelId: string): Record<string, any>[] {
+    return [{ reasoning_effort: "none" }];
+  }
 }

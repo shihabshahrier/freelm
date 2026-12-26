@@ -1,7 +1,7 @@
 """Groq (https://groq.com) — OpenAI-compatible, very fast inference, free dev tier."""
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -46,3 +46,10 @@ class Groq(Provider):
         # Groq limits (RPM/RPD/TPM/TPD) apply per model, so a 429 on one model
         # leaves the others usable on the same key.
         return "model"
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # gpt-oss cannot stop thinking ("`reasoning_effort` must be one of
+        # `low`, `medium`, or `high`"): "low" took it from 67 reasoning tokens
+        # to 12 (2026-12-27). The other models are left alone: qwen3.8-27b does
+        # not think unless asked, and "low" turns its thinking on.
+        return [{"reasoning_effort": "low"}] if "gpt-oss" in model_id else []

@@ -35,22 +35,24 @@ import { VERSION } from "./version.js";
 const HELP = `freelm ${VERSION}: free, always-up LLM client over free-tier providers.
 
 usage:
-  freelm chat <prompt> [--model <alias|id>] [--strategy <s>] [--stream]
+  freelm chat <prompt> [--model <alias|id>] [--strategy <s>] [--stream] [--no-reasoning]
   freelm models [--provider <name>]
   freelm health                 per-key state of this process (no network)
   freelm doctor [--json]        live-check every configured key, with fixes
   freelm serve [--host 127.0.0.1] [--port 4000] [--api-key <k>] [--cors] [--no-fallback] [--quiet]
+               [--no-reasoning]
                                 local OpenAI-compatible endpoint (/v1/chat/completions, /v1/models)
   freelm claude [--model <alias|id>] [--fast-model <alias|id>] [--port 0] [--strategy <s>] [--log <file>]
-               [--pass-keys]
+               [--pass-keys] [--no-reasoning]
                                 run Claude Code on free models (every other argument is passed to \`claude\`;
                                 after \`--\`, all of them are)
-  freelm codex [--model <alias|id>] [--port 0] [--strategy <s>] [--log <file>] [--pass-keys]
+  freelm codex [--model <alias|id>] [--port 0] [--strategy <s>] [--log <file>] [--pass-keys] [--no-reasoning]
                                 run the Codex CLI on free models (every other argument is passed to \`codex\`;
                                 after \`--\`, all of them are)
   freelm --version
 
 strategies: ${STRATEGIES.join(" | ")}
+--no-reasoning: ask models not to think, where the provider has a switch for it (env FREELM_REASONING=off)
 `;
 
 class UsageError extends Error {}
@@ -58,6 +60,10 @@ class UsageError extends Error {}
 /** The CLI is for trying things: with no keys it falls back to the keyless
  * endpoints (with a notice) unless FREELM_KEYLESS says otherwise. */
 const keyless = () => env("FREELM_KEYLESS") || "auto";
+
+/** `--no-reasoning`, or FREELM_REASONING=off: the client's `reasoning` option. */
+const noReasoningEnv = () => ["off", "0", "false", "no", "none"].includes((env("FREELM_REASONING") ?? "").trim().toLowerCase());
+const reasoningOf = (flag: unknown): false | null => (flag || noReasoningEnv() ? false : null);
 
 function strategyOf(v: unknown): Strategy {
   const s = String(v ?? "smart");
@@ -69,11 +75,19 @@ async function cmdChat(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { model: { type: "string", default: "auto" }, strategy: { type: "string" }, stream: { type: "boolean", default: false } },
+    options: {
+      model: { type: "string", default: "auto" },
+      strategy: { type: "string" },
+      stream: { type: "boolean", default: false },
+      "no-reasoning": { type: "boolean", default: false },
+    },
   });
   const prompt = positionals.join(" ").trim();
   if (!prompt) throw new UsageError("usage: freelm chat <prompt> [--model X] [--stream]");
-  const llm = new FreeLLM(providersFromEnv(keyless()), { strategy: strategyOf(values.strategy) });
+  const llm = new FreeLLM(providersFromEnv(keyless()), {
+    strategy: strategyOf(values.strategy),
+    reasoning: reasoningOf(values["no-reasoning"]),
+  });
   if (values.stream) {
     for await (const chunk of llm.stream(prompt, { model: values.model })) process.stdout.write(chunk);
     process.stdout.write("\n");
@@ -264,6 +278,7 @@ async function cmdServe(argv: string[]): Promise<number> {
       cors: { type: "boolean", default: false },
       "no-fallback": { type: "boolean", default: false },
       quiet: { type: "boolean", default: false },
+      "no-reasoning": { type: "boolean", default: false },
     },
   });
   const port = Number(values.port);
@@ -278,6 +293,7 @@ async function cmdServe(argv: string[]): Promise<number> {
     fallbackModel: values["no-fallback"] ? null : "auto",
     quiet: values.quiet,
     strategy: strategyOf(values.strategy),
+    reasoning: reasoningOf(values["no-reasoning"]),
   });
   await new Promise<void>((resolve) => {
     const stop = () => server.close(() => resolve());
@@ -289,7 +305,7 @@ async function cmdServe(argv: string[]): Promise<number> {
 
 const CLAUDE_OPTIONS = new Set(["--model", "--fast-model", "--port", "--strategy", "--log"]);
 const CODEX_OPTIONS = new Set(["--model", "--port", "--strategy", "--log"]);
-const TOOL_FLAGS = new Set(["--pass-keys"]); // no value
+const TOOL_FLAGS = new Set(["--pass-keys", "--no-reasoning"]); // no value
 
 /** Split `freelm claude` / `freelm codex` arguments into freelm's options and
  * the tool's, as argparse's parse_known_args does in the Python CLI: a known
@@ -346,6 +362,7 @@ async function cmdClaude(argv: string[]): Promise<number> {
     logFile: values.log ?? null,
     passKeys: values["pass-keys"] ? true : null,
     strategy,
+    reasoning: reasoningOf(values["no-reasoning"]),
   });
 }
 
@@ -363,6 +380,7 @@ async function cmdCodex(argv: string[]): Promise<number> {
     logFile: values.log ?? null,
     passKeys: values["pass-keys"] ? true : null,
     strategy,
+    reasoning: reasoningOf(values["no-reasoning"]),
   });
 }
 

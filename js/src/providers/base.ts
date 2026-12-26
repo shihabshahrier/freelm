@@ -72,6 +72,8 @@ export class Provider {
   /** model id -> monotonic ts until which it is benched (retired, or throttled
    * upstream); the router skips benched models. */
   _modelUntil = new Map<string, number>();
+  /** model id -> how many of its `reasoningOff` options it has refused. */
+  _offStep = new Map<string, number>();
 
   constructor(keys: string | string[], opts: ProviderOptions = {}) {
     const cls = this.constructor as typeof Provider;
@@ -101,6 +103,30 @@ export class Provider {
    * provider's quirks (default: unchanged). */
   adaptPayload(body: Record<string, any>): Record<string, any> {
     return body;
+  }
+
+  /** Request fields that tell `modelId` not to think, best first. A later
+   * entry is the fallback for a model that refuses the one before it (usually
+   * the lowest effort, for a model that cannot stop). Default: none known, so
+   * the request goes out unchanged. Only switches seen working against the live
+   * API belong here. */
+  reasoningOff(_modelId: string): Record<string, any>[] {
+    return [];
+  }
+
+  /** The thinking-off fields to send to `modelId` now ({} = none). */
+  offFields(modelId: string): Record<string, any> {
+    const options = this.reasoningOff(modelId);
+    const step = this._offStep.get(modelId) ?? 0;
+    return step < options.length ? { ...options[step] } : {};
+  }
+
+  /** `modelId` answered 400 to `fields`: use the next option from now on.
+   * (Two attempts refused at once move one step, not two.) */
+  offRefused(modelId: string, fields: Record<string, any>): void {
+    if (!Object.keys(fields).length) return;
+    if (JSON.stringify(this.offFields(modelId)) !== JSON.stringify(fields)) return;
+    this._offStep.set(modelId, (this._offStep.get(modelId) ?? 0) + 1);
   }
 
   get url(): string {

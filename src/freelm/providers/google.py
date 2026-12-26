@@ -105,5 +105,17 @@ class GoogleAIStudio(Provider):
         return "model" if ("high demand" in b or "overloaded" in b) else "key"
 
 
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # "none" stopped the thinking of 3-flash-preview, 3.5-flash and
+        # 3.6-flash (2026-12-27). 3.8-flash, flash-latest and 4-hydrogen answer
+        # 400 "Thinking level MINIMAL is not supported for this model" to it, so
+        # "low" follows: 4-hydrogen answered with it (43 hidden tokens); the
+        # other two were not answering that day, with or without the field.
+        # The lite models do not think: left alone.
+        if model_id.startswith("gemini") and "lite" not in model_id:
+            return [{"reasoning_effort": "none"}, {"reasoning_effort": "low"}]
+        return []
+
+
 # Friendly alias
 Gemini = GoogleAIStudio

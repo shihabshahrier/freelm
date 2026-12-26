@@ -154,6 +154,18 @@ def _repair_chunk(chunk: Dict[str, Any]) -> None:
                 d["content"] = str(v)
 
 
+def _body(p: Any, req: Any, model: str, stream: bool = False) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """The request body for one attempt, and the thinking-off fields it carries
+    ({} when the caller did not ask, or the provider knows none for ``model``)."""
+    body = req.payload(model)
+    off = p.off_fields(model) if req.reasoning_off else {}
+    for k, v in off.items():
+        body.setdefault(k, v)
+    if stream:
+        body["stream"] = True
+    return p.adapt_payload(body), off
+
+
 def _has_output(chunk: Dict[str, Any]) -> bool:
     """Does this chunk carry anything a consumer would act on (text, tool
     calls, reasoning, a finish reason)? Role-only preambles don't."""
@@ -268,6 +280,7 @@ class _BaseClient:
         hedge: Union[bool, float] = True,
         on_event: Optional[Callable[[Event], Any]] = None,
         persist: Optional[bool] = None,
+        reasoning: Optional[bool] = None,
     ) -> None:
         providers = list(providers)
         if not providers:
@@ -276,8 +289,13 @@ class _BaseClient:
             raise ConfigError(f"unknown strategy {strategy!r}; pick one of {STRATEGIES}")
         if not isinstance(hedge, (bool, int, float)) or hedge < 0:
             raise ConfigError("hedge must be True (adaptive), a delay in seconds, or False")
+        if reasoning is not None and not isinstance(reasoning, bool):
+            raise ConfigError("reasoning must be False (ask models not to think), True or None")
         self.providers = providers
         self.strategy = strategy
+        # False: every call asks its model not to think, unless the call says
+        # otherwise (``reasoning=True``, or its own reasoning fields)
+        self.reasoning = reasoning
         self.max_attempts = max_attempts
         self.timeout = timeout
         self.wait = wait
@@ -583,7 +601,7 @@ class FreeLLM(_BaseClient):
     def chat(self, messages: Any, model: ModelArg = "auto", **kw: Any) -> ChatResponse:
         _no_stream_kw(kw)
         self._ensure_discovered()
-        req = build_request(messages, model, kw)
+        req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, resp, attempts = self._race(req, deadline, lambda c: self._do(c, req, deadline), stream=False)
         self._record_success(cand, resp.latency_ms, attempts)
@@ -607,7 +625,7 @@ class FreeLLM(_BaseClient):
 
     def _stream(self, messages: Any, model: ModelArg, kw: Dict[str, Any], *, raw: bool) -> Iterator[Any]:
         self._ensure_discovered()
-        req = build_request(messages, model, kw)
+        req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, opened, attempts = self._race(
             req, deadline, lambda c: self._open(c, req, raw), stream=True, cleanup=lambda o: o[0].close()
@@ -657,30 +675,33 @@ class FreeLLM(_BaseClient):
 
     def _stream_do(self, cand: Candidate, req) -> Iterator[Dict[str, Any]]:
         p = cand.provider
-        body = req.payload(cand.model)
-        body["stream"] = True
-        body = p.adapt_payload(body)
         try:
-            with self._client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
-                if r.status_code != 200:
-                    r.read()
-                    raise _classify(p, r.status_code, dict(r.headers), r.text)
-                sse = _SSE()
-                output = False
-                for line in _iter_lines(r.iter_text()):
-                    obj = sse.feed(line)
-                    if sse.done:
-                        break
-                    if obj is None:
-                        continue
-                    if obj.get("error"):
-                        raise _error_frame(p, obj["error"])
-                    _repair_chunk(obj)
-                    output = output or _has_output(obj)
-                    yield obj
-                if not sse.done and not output:
-                    # an empty or cut-off 200 before any output: fail over
-                    raise Transient(p.name, 200, "stream ended before any output")
+            while True:
+                body, off = _body(p, req, cand.model, stream=True)
+                with self._client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
+                    if r.status_code != 200:
+                        r.read()
+                        if off and engine.switch_refused(r.status_code, r.text):
+                            p.off_refused(cand.model, off)
+                            continue  # same attempt, next thinking-off option (or none)
+                        raise _classify(p, r.status_code, dict(r.headers), r.text)
+                    sse = _SSE()
+                    output = False
+                    for line in _iter_lines(r.iter_text()):
+                        obj = sse.feed(line)
+                        if sse.done:
+                            break
+                        if obj is None:
+                            continue
+                        if obj.get("error"):
+                            raise _error_frame(p, obj["error"])
+                        _repair_chunk(obj)
+                        output = output or _has_output(obj)
+                        yield obj
+                    if not sse.done and not output:
+                        # an empty or cut-off 200 before any output: fail over
+                        raise Transient(p.name, 200, "stream ended before any output")
+                    return
         except httpx.TimeoutException as e:
             raise Transient(p.name, 0, f"timeout: {e}")
         except httpx.TransportError as e:
@@ -688,20 +709,24 @@ class FreeLLM(_BaseClient):
 
     def _do(self, cand: Candidate, req, deadline: Optional[float] = None) -> ChatResponse:
         p = cand.provider
-        body = p.adapt_payload(req.payload(cand.model))
-        t0 = time.monotonic()
-        try:
-            r = self._client.post(
-                p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
-            )
-        except httpx.TimeoutException as e:
-            raise Transient(p.name, 0, f"timeout: {e}")
-        except httpx.TransportError as e:
-            raise Transient(p.name, 0, f"transport: {e}")
-        dt = (time.monotonic() - t0) * 1000.0
-        if r.status_code == 200:
-            return _parse_ok(p, r, dt)
-        raise _classify(p, r.status_code, dict(r.headers), r.text)
+        while True:
+            body, off = _body(p, req, cand.model)
+            t0 = time.monotonic()
+            try:
+                r = self._client.post(
+                    p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
+                )
+            except httpx.TimeoutException as e:
+                raise Transient(p.name, 0, f"timeout: {e}")
+            except httpx.TransportError as e:
+                raise Transient(p.name, 0, f"transport: {e}")
+            dt = (time.monotonic() - t0) * 1000.0
+            if r.status_code == 200:
+                return _parse_ok(p, r, dt)
+            if off and engine.switch_refused(r.status_code, r.text):
+                p.off_refused(cand.model, off)
+                continue  # same attempt, next thinking-off option (or none)
+            raise _classify(p, r.status_code, dict(r.headers), r.text)
 
     # -- lifecycle -------------------------------------------------------
     def close(self) -> None:
@@ -830,7 +855,7 @@ class AsyncFreeLLM(_BaseClient):
     async def chat(self, messages: Any, model: ModelArg = "auto", **kw: Any) -> ChatResponse:
         _no_stream_kw(kw)
         await self._ensure_discovered()
-        req = build_request(messages, model, kw)
+        req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, resp, attempts = await self._race(req, deadline, lambda c: self._ado(c, req, deadline), stream=False)
         self._record_success(cand, resp.latency_ms, attempts)
@@ -849,7 +874,7 @@ class AsyncFreeLLM(_BaseClient):
 
     async def _astream(self, messages: Any, model: ModelArg, kw: Dict[str, Any], *, raw: bool) -> AsyncIterator[Any]:
         await self._ensure_discovered()
-        req = build_request(messages, model, kw)
+        req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, opened, attempts = await self._race(
             req, deadline, lambda c: self._aopen(c, req, raw), stream=True, cleanup=lambda o: o[0].aclose()
@@ -898,29 +923,32 @@ class AsyncFreeLLM(_BaseClient):
     async def _astream_do(self, cand: Candidate, req) -> AsyncIterator[Dict[str, Any]]:
         p = cand.provider
         client = self._ensure_client()
-        body = req.payload(cand.model)
-        body["stream"] = True
-        body = p.adapt_payload(body)
         try:
-            async with client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
-                if r.status_code != 200:
-                    await r.aread()
-                    raise _classify(p, r.status_code, dict(r.headers), r.text)
-                sse = _SSE()
-                output = False
-                async for line in _aiter_lines(r.aiter_text()):
-                    obj = sse.feed(line)
-                    if sse.done:
-                        break
-                    if obj is None:
-                        continue
-                    if obj.get("error"):
-                        raise _error_frame(p, obj["error"])
-                    _repair_chunk(obj)
-                    output = output or _has_output(obj)
-                    yield obj
-                if not sse.done and not output:
-                    raise Transient(p.name, 200, "stream ended before any output")
+            while True:
+                body, off = _body(p, req, cand.model, stream=True)
+                async with client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
+                    if r.status_code != 200:
+                        await r.aread()
+                        if off and engine.switch_refused(r.status_code, r.text):
+                            p.off_refused(cand.model, off)
+                            continue  # same attempt, next thinking-off option (or none)
+                        raise _classify(p, r.status_code, dict(r.headers), r.text)
+                    sse = _SSE()
+                    output = False
+                    async for line in _aiter_lines(r.aiter_text()):
+                        obj = sse.feed(line)
+                        if sse.done:
+                            break
+                        if obj is None:
+                            continue
+                        if obj.get("error"):
+                            raise _error_frame(p, obj["error"])
+                        _repair_chunk(obj)
+                        output = output or _has_output(obj)
+                        yield obj
+                    if not sse.done and not output:
+                        raise Transient(p.name, 200, "stream ended before any output")
+                    return
         except httpx.TimeoutException as e:
             raise Transient(p.name, 0, f"timeout: {e}")
         except httpx.TransportError as e:
@@ -929,20 +957,24 @@ class AsyncFreeLLM(_BaseClient):
     async def _ado(self, cand: Candidate, req, deadline: Optional[float] = None) -> ChatResponse:
         p = cand.provider
         client = self._ensure_client()
-        body = p.adapt_payload(req.payload(cand.model))
-        t0 = time.monotonic()
-        try:
-            r = await client.post(
-                p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
-            )
-        except httpx.TimeoutException as e:
-            raise Transient(p.name, 0, f"timeout: {e}")
-        except httpx.TransportError as e:
-            raise Transient(p.name, 0, f"transport: {e}")
-        dt = (time.monotonic() - t0) * 1000.0
-        if r.status_code == 200:
-            return _parse_ok(p, r, dt)
-        raise _classify(p, r.status_code, dict(r.headers), r.text)
+        while True:
+            body, off = _body(p, req, cand.model)
+            t0 = time.monotonic()
+            try:
+                r = await client.post(
+                    p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
+                )
+            except httpx.TimeoutException as e:
+                raise Transient(p.name, 0, f"timeout: {e}")
+            except httpx.TransportError as e:
+                raise Transient(p.name, 0, f"transport: {e}")
+            dt = (time.monotonic() - t0) * 1000.0
+            if r.status_code == 200:
+                return _parse_ok(p, r, dt)
+            if off and engine.switch_refused(r.status_code, r.text):
+                p.off_refused(cand.model, off)
+                continue  # same attempt, next thinking-off option (or none)
+            raise _classify(p, r.status_code, dict(r.headers), r.text)
 
     async def aclose(self) -> None:
         self._save_state()

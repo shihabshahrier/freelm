@@ -9,7 +9,7 @@ pace rpm.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -39,3 +39,12 @@ class NIM(Provider):
         ModelSpec("minimaxai/minimax-m3.1-flash", ("chat", "fast", "tools", "reasoning")),
         ModelSpec("thinkingmachines/inkling-2-small", ("chat", "small", "fast", "tools", "reasoning")),
     ]
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # "none" stopped the thinking of the three nemotron thinkers that
+        # answered on 2026-12-27. The other models were not answering that day,
+        # so nothing is known about them and they are left alone.
+        spec = next((m for m in self.models if m.id == model_id), None)
+        if "nemotron" in model_id and spec is not None and "reasoning" in spec.tags:
+            return [{"reasoning_effort": "none"}]
+        return []

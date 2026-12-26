@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from ._backoff import compute_delay
+from ._types import REASONING_PARAMS as _REASONING_PARAMS
 from .errors import (
     CONCURRENCY_RETRY,
     CONCURRENCY_STUCK_RETRY,
@@ -47,8 +48,10 @@ HEDGE_CHAT = (4.0, 12.0, 6.0)
 # an output cap below this can be used up before any answer text exists. Such a
 # request tries the models that don't think first (see ``avoid_reasoning``).
 THINKING_ROOM = 1024
-# request fields that ask for reasoning or steer it: the caller knows about it
-_REASONING_PARAMS = ("reasoning", "reasoning_effort", "thinking", "include_reasoning")
+# A 400 or 422 that names one of these, in answer to a request that carried a
+# thinking-off field, is about that field: the model cannot stop thinking, or
+# not that way. It is not the caller's mistake and not a missing capability.
+_SWITCH_HINTS = ("reasoning", "thinking")
 # aliases that leave the choice to the router: `auto` / `chat`, alone or with a
 # hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
 # preference, which the reordering must not outrank.
@@ -91,6 +94,16 @@ def avoid_reasoning(req: Any) -> bool:
     if not isinstance(alias, str) or not is_virtual(alias):
         return False
     return set(alias.strip().lower().split(":")) <= _OPEN_ALIASES
+
+
+def switch_refused(status: int, body: str) -> bool:
+    """Did the provider refuse the thinking-off field itself? (See
+    ``Provider.reasoning_off``: the attempt is then sent again with the next
+    option, or without one.)"""
+    if status not in (400, 422):
+        return False
+    low = (body or "").lower()
+    return any(h in low for h in _SWITCH_HINTS)
 
 
 def hedge_delay(cand: Candidate, setting: Union[bool, float, None], stream: bool) -> Optional[float]:

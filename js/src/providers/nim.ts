@@ -25,4 +25,12 @@ export class NIM extends Provider {
     modelSpec("minimaxai/minimax-m3.1-flash", ["chat", "fast", "tools", "reasoning"]),
     modelSpec("thinkingmachines/inkling-2-small", ["chat", "small", "fast", "tools", "reasoning"]),
   ];
+
+  /** "none" stopped the thinking of the three nemotron thinkers that answered on
+   * 2026-12-27. The other models were not answering that day, so nothing is
+   * known about them and they are left alone. */
+  reasoningOff(modelId: string): Record<string, any>[] {
+    const spec = this.models.find((m) => m.id === modelId);
+    return modelId.includes("nemotron") && spec?.tags.includes("reasoning") ? [{ reasoning_effort: "none" }] : [];
+  }
 }

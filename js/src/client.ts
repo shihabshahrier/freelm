@@ -29,6 +29,20 @@ export interface FreeLLMOptions {
    * next candidate starts in parallel and the first answer wins. `true`
    * (default) = adaptive delay, a number = fixed seconds, `false` = sequential. */
   hedge?: boolean | number;
+  /** `false`: every call asks its model not to think, where the provider has a
+   * switch for it, unless the call says otherwise (`reasoning: true`, or its
+   * own reasoning fields). Default: models think as they like. */
+  reasoning?: boolean | null;
+}
+
+/** The request body for one attempt, and the thinking-off fields it carries
+ * ({} when the caller did not ask, or the provider knows none for `model`). */
+function attemptBody(p: Provider, req: ChatRequest, model: string, stream: boolean): { body: Record<string, any>; off: Record<string, any> } {
+  const body = buildPayload(req, model);
+  const off = req.reasoningOff ? p.offFields(model) : {};
+  for (const [k, v] of Object.entries(off)) if (!(k in body)) body[k] = v;
+  if (stream) body.stream = true;
+  return { body: p.adaptPayload(body), off };
 }
 
 /** One in-flight attempt of a call. */
@@ -214,6 +228,8 @@ export class FreeLLM {
   wait: boolean;
   maxWait: number;
   hedge: boolean | number;
+  /** false: ask models not to think unless the call says otherwise (see FreeLLMOptions). */
+  reasoning: boolean | null;
   private rr = { p: 0 };
   private discovering: Promise<void> | null = null;
   private onEvent?: (e: FreeLLMEvent) => void;
@@ -231,6 +247,10 @@ export class FreeLLM {
     this.wait = opts.wait ?? false;
     this.maxWait = opts.maxWait ?? 20;
     this.hedge = opts.hedge ?? true;
+    this.reasoning = opts.reasoning ?? null;
+    if (this.reasoning !== null && typeof this.reasoning !== "boolean") {
+      throw new ConfigError("reasoning must be false (ask models not to think), true or null");
+    }
     if (typeof this.hedge !== "boolean" && !(typeof this.hedge === "number" && this.hedge >= 0)) {
       throw new ConfigError("hedge must be true (adaptive), a delay in seconds, or false");
     }
@@ -504,7 +524,7 @@ export class FreeLLM {
     if (stream) throw new ConfigError("chat() returns a whole response; use stream() / streamChunks() to stream");
     throwIfAborted(signal);
     await this.ensureDiscovered();
-    const req = buildRequest(messages, model, params);
+    const req = buildRequest(messages, model, params, this.reasoning);
     const deadline = this.timeout ? nowS() + this.timeout : null;
     const { cand, result, attempts, release } = await this.race(req, deadline, signal, false, (c, s) =>
       this.doRequest(c, req, deadline, s),
@@ -520,8 +540,6 @@ export class FreeLLM {
 
   private async doRequest(cand: Candidate, req: ChatRequest, deadline: number | null, signal?: AbortSignal): Promise<ChatResponse> {
     const p = cand.provider;
-    const body = p.adaptPayload(buildPayload(req, cand.model));
-    const t0 = nowS();
     // one attempt may not outlive the call's overall deadline; the timer spans
     // headers *and* body (fetch doesn't bound body reads on its own)
     const ms = deadline !== null ? Math.max(100, (deadline - nowS()) * 1000) : this.timeout ? this.timeout * 1000 : null;
@@ -530,28 +548,36 @@ export class FreeLLM {
     const timer = ms !== null ? setTimeout(() => ac.abort(), ms) : null;
     unref(timer);
     try {
-      let res: Response;
-      try {
-        res = await fetch(p.url, {
-          method: "POST",
-          headers: { ...p.headers(cand.key.key), "User-Agent": UA },
-          body: JSON.stringify(body),
-          signal: ac.signal,
-        });
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+      for (;;) {
+        const { body, off } = attemptBody(p, req, cand.model, false);
+        const t0 = nowS();
+        let res: Response;
+        try {
+          res = await fetch(p.url, {
+            method: "POST",
+            headers: { ...p.headers(cand.key.key), "User-Agent": UA },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+        }
+        let text: string;
+        try {
+          text = await res.text();
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, res.status === 200 ? 0 : res.status, `read: ${e?.message ?? e}`);
+        }
+        const dt = (nowS() - t0) * 1000;
+        if (res.status === 200) return parseOk(p, text, dt);
+        if (Object.keys(off).length && engine.switchRefused(res.status, text)) {
+          p.offRefused(cand.model, off);
+          continue; // same attempt, next thinking-off option (or none)
+        }
+        throw classifyFor(p, res.status, headersObj(res), text);
       }
-      let text: string;
-      try {
-        text = await res.text();
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, res.status === 200 ? 0 : res.status, `read: ${e?.message ?? e}`);
-      }
-      const dt = (nowS() - t0) * 1000;
-      if (res.status === 200) return parseOk(p, text, dt);
-      throw classifyFor(p, res.status, headersObj(res), text);
     } finally {
       if (timer) clearTimeout(timer);
       unlink();
@@ -576,7 +602,7 @@ export class FreeLLM {
     const { model = "auto", signal, stream: _stream, ...params } = opts;
     throwIfAborted(signal);
     await this.ensureDiscovered();
-    const req = buildRequest(messages, model, params);
+    const req = buildRequest(messages, model, params, this.reasoning);
     const deadline = this.timeout ? nowS() + this.timeout : null;
     const { cand, result, attempts, release } = await this.race(
       req,
@@ -668,26 +694,31 @@ export class FreeLLM {
 
   private async *streamRequest(cand: Candidate, req: ChatRequest, signal?: AbortSignal): AsyncGenerator<Record<string, any>> {
     const p = cand.provider;
-    const body = p.adaptPayload({ ...buildPayload(req, cand.model), stream: true });
     const ac = new AbortController();
     const unlink = link(signal, ac);
     let res: Response;
     const headersTimer = this.timeout ? setTimeout(() => ac.abort(), this.timeout * 1000) : null;
     unref(headersTimer);
     try {
-      try {
-        res = await fetch(p.url, {
-          method: "POST",
-          headers: { ...p.headers(cand.key.key), "User-Agent": UA },
-          body: JSON.stringify(body),
-          signal: ac.signal,
-        });
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
-      }
-      if (res.status !== 200) {
+      for (;;) {
+        const { body, off } = attemptBody(p, req, cand.model, true);
+        try {
+          res = await fetch(p.url, {
+            method: "POST",
+            headers: { ...p.headers(cand.key.key), "User-Agent": UA },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+        }
+        if (res.status === 200) break;
         const text = await res.text().catch(() => "");
+        if (Object.keys(off).length && engine.switchRefused(res.status, text)) {
+          p.offRefused(cand.model, off);
+          continue; // same attempt, next thinking-off option (or none)
+        }
         throw classifyFor(p, res.status, headersObj(res), text);
       }
     } catch (e) {
