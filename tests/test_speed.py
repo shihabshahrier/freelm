@@ -459,9 +459,8 @@ def test_with_no_timeout_two_rejections_wait_a_bounded_time(monkeypatch):
         assert 0.4 <= time.monotonic() - t0 < 1.5  # no deadline to end the wait, and still it ends
 
 
-@pytest.mark.asyncio
 @respx.mock
-async def test_async_two_rejections_wait_for_the_running_attempt():
+def test_async_two_rejections_wait_for_the_running_attempt():
     async def slow_but_fine(req):
         await asyncio.sleep(0.5)
         return httpx.Response(200, json=ok_payload("from a"))
@@ -473,12 +472,16 @@ async def test_async_two_rejections_wait_for_the_running_attempt():
     route = respx.post(url("a")).mock(side_effect=slow_but_fine)
     respx.post(url("b")).mock(return_value=REJECTED)
     respx.post(url("c")).mock(return_value=REJECTED)
-    async with AsyncFreeLLM([prov("a"), prov("b"), prov("c")], hedge=0.1) as llm:
-        assert await llm.text("hi") == "from a"
-    route.mock(side_effect=slow_then_down)
-    async with AsyncFreeLLM([prov("a"), prov("b"), prov("c")], hedge=0.1) as llm:
-        with pytest.raises(BadRequest):
-            await llm.text("hi")
+
+    async def main():
+        async with AsyncFreeLLM([prov("a"), prov("b"), prov("c")], hedge=0.1) as llm:
+            assert await llm.text("hi") == "from a"
+        route.mock(side_effect=slow_then_down)
+        async with AsyncFreeLLM([prov("a"), prov("b"), prov("c")], hedge=0.1) as llm:
+            with pytest.raises(BadRequest):
+                await llm.text("hi")
+
+    asyncio.run(main())
 
 
 def test_hedge_time_gives_a_thinking_stream_bounded_patience():
