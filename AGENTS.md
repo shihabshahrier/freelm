@@ -222,18 +222,29 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   and the SAME attempt is sent again before `classify` sees the response (a
   "not supported" body would bench the model for an hour, and a 400 counts
   toward `REJECTIONS_TO_RAISE`). Same for an error object inside a 200 and
-  for an error as a stream's first frame. NOTHING is saved on a refusal
-  alone: the words also appear in unrelated errors (a tool named
+  for an error as a stream's first frame; such an object often has no
+  usable numeric `code`, and then its words alone decide
+  (`_refused_in_200`/`refusedIn200`). A body with `failed_generation` or a
+  tool-generation hint is the MODEL's failure (Groq quotes what the model
+  wrote, and models write "thinking"): never a refusal. NOTHING is saved on
+  a refusal alone: the words also appear in unrelated errors (a tool named
   `save_reasoning`, a model id), and a saved guess would switch the option
   off for every caller of a shared gateway. `answered()` saves the refused
-  options (`Provider.off_learned`, per provider instance, in memory, cleared
-  by `reset_keys`) only after a later send got an answer, and never for
-  `ROUTER_IDS`/`routerIds`. Python checks `Candidate.dropped` and the
-  deadline before a second send (a sync hedge loser cannot be cancelled);
-  Node relies on its abort signals. `Candidate.sent_at`/`sentAt` restarts a
-  stream's first-token clock at each send. The repeated request is not
-  counted by the key's limiter. Routing never reads the flag:
-  `avoid_reasoning` still looks only at the cap.
+  options (`Provider.off_learned`) only after a later send of the same
+  attempt got an answer, known words or not, and never for
+  `ROUTER_IDS`/`routerIds`. The memory is per provider instance, lasts
+  `OFF_MEMORY`/`offMemory` (one hour: the first 400 may have been chance,
+  or true only together with tools) and is cleared by `reset_keys`. Python
+  checks `Candidate.dropped` and the deadline before a second send (a sync
+  hedge loser cannot be cancelled); Node relies on its abort signals.
+  `Candidate.sent_at`/`sentAt` is set ONLY on a second send and restarts
+  that attempt's latency clock, so a caller without the option keeps every
+  number it had. Known gaps, on purpose: an error frame after any chunk
+  (a role-only one included) and a JSON error body answering a stream with
+  200 are not read as refusals; a Python stream with `hedge=False` sent
+  again just before the deadline still gets a full read timeout. The
+  repeated request is not counted by the key's limiter. Routing never reads
+  the flag: `avoid_reasoning` still looks only at the cap.
 - **`serve`**: zero-dep OpenAI-compatible endpoint. Python: stdlib
   `ThreadingHTTPServer`, every request handed to one `AsyncFreeLLM` on a
   private loop thread (single-loop safety). TS: `node:http` loaded via

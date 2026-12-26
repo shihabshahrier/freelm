@@ -10,7 +10,7 @@ import { env, unref } from "./runtime.js";
 import { StateStore } from "./state.js";
 import { Candidate, STRATEGIES, Strategy } from "./strategy.js";
 import { abortError, nowS, sleep } from "./time.js";
-import { buildPayload, buildRequest, ChatRequest, ChatResponse, FreeLLMEvent, MessageLike } from "./types.js";
+import { buildPayload, buildRequest, ChatRequest, ChatResponse, FreeLLMEvent, MessageLike, REASONING_PARAMS } from "./types.js";
 import { VERSION } from "./version.js";
 
 const UA = `freelm-js/${VERSION}`;
@@ -39,8 +39,13 @@ export interface FreeLLMOptions {
  * fields it carries ({} = none). */
 function attemptBody(p: Provider, req: ChatRequest, model: string, off: Record<string, any>, stream: boolean): Record<string, any> {
   const body = buildPayload(req, model);
-  // a field the caller passed as null or undefined is not theirs to keep
-  for (const [k, v] of Object.entries(off)) if (body[k] == null) body[k] = v;
+  if (Object.keys(off).length) {
+    // the switch is on only when the caller set no reasoning field to a value,
+    // so any that is here is null or undefined: it says nothing, and must not
+    // go upstream as null next to ours
+    for (const k of REASONING_PARAMS) if (k in body && body[k] == null) delete body[k];
+    Object.assign(body, off);
+  }
   if (stream) body.stream = true;
   return p.adaptPayload(body);
 }
@@ -194,6 +199,17 @@ function errorFrame(p: Provider, err: any): ProviderError {
   const status = typeof code === "number" && code >= 400 && code < 600 ? code : 502;
   const body = typeof err === "string" ? err : JSON.stringify({ error: err });
   return classifyFor(p, status, null, body);
+}
+
+/** An error object delivered with HTTP 200 (a body, or a frame of a stream): is
+ * it a refusal of the thinking-off fields? Its numeric `code` is its status,
+ * as in `errorFrame`. Many carry none that can be used (absent, "400",
+ * "invalid_request_error"); then the words alone decide. */
+function refusedIn200(off: engine.OffSwitch, err: any): boolean {
+  if (!err) return false;
+  const code = typeof err === "object" ? err.code : null;
+  const coded = typeof code === "number" && code >= 400 && code < 600;
+  return off.again(coded ? code : 0, typeof err === "string" ? err : JSON.stringify(err), coded);
 }
 
 function parseOk(p: Provider, text: string, latencyMs: number): ChatResponse {
@@ -448,7 +464,7 @@ export class FreeLLM {
     const abandon = (winnerT0: number | null) => {
       const now = nowS();
       for (const r of running.splice(0)) {
-        if (winnerT0 !== null && r.t0 < winnerT0) engine.applySlow(r.cand, (now - r.t0) * 1000, now);
+        if (winnerT0 !== null && r.t0 < winnerT0) engine.applySlow(r.cand, (now - Math.max(r.t0, r.cand.sentAt ?? 0)) * 1000, now);
         r.ac.abort();
         r.unlink();
         void r.done.then((s) => {
@@ -553,6 +569,7 @@ export class FreeLLM {
       for (;;) {
         const body = attemptBody(p, req, cand.model, off.fields, false);
         const t0 = nowS();
+        if (off.resent) cand.sentAt = t0;
         let res: Response;
         try {
           res = await fetch(p.url, {
@@ -579,7 +596,7 @@ export class FreeLLM {
             resp = parseOk(p, text, dt);
           } catch (e) {
             // an error object delivered with HTTP 200
-            if (e instanceof ProviderError && off.again(e.status, text)) continue;
+            if (e instanceof ProviderError && refusedIn200(off, loads(text)?.error)) continue;
             throw e;
           }
           off.answered();
@@ -711,7 +728,8 @@ export class FreeLLM {
     try {
       for (;;) {
         const body = attemptBody(p, req, cand.model, off.fields, true);
-        cand.sentAt = nowS();
+        // the latency clock restarts only when the attempt is really sent again
+        if (off.resent) cand.sentAt = nowS();
         let res: Response;
         try {
           res = await fetch(p.url, {
@@ -760,7 +778,7 @@ export class FreeLLM {
               if (obj.error) {
                 const exc = errorFrame(p, obj.error);
                 // a refusal delivered as the stream's first frame: send again
-                if (!sent && off.again(exc.status, JSON.stringify(obj.error))) break read;
+                if (!sent && refusedIn200(off, obj.error)) break read;
                 throw exc;
               }
               repairChunk(obj);

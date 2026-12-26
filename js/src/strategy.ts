@@ -13,8 +13,8 @@ export interface Candidate {
   /** Monotonic seconds of this attempt's last sign of life before its first
    * text (a thinking model streaming its reasoning). Read by the hedge. */
   aliveAt?: number;
-  /** Monotonic seconds the request now running was sent (a stream that had to
-   * be sent again starts its latency clock over). */
+  /** Monotonic seconds this attempt was last sent AGAIN (a refused thinking-off
+   * field): its latency is counted from there. Unset = sent once, as usual. */
   sentAt?: number;
 }
 

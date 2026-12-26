@@ -12,6 +12,7 @@ import {
   QuotaExhausted,
   RateLimited,
   Transient,
+  TOOL_GENERATION_HINTS,
 } from "./errors.js";
 import { isVirtual } from "./registry.js";
 import { REASONING_PARAMS } from "./types.js";
@@ -55,11 +56,12 @@ export function switchRefused(status: number, body: string): boolean {
 /** The thinking-off fields of ONE attempt: which option is being sent, and
  * what the model said to the ones before it.
  *
- * A 400 or 422 to a body that carried such fields is never the end of the
- * attempt: it is sent again, with the next option when the answer reads as a
- * refusal of the field, else as the caller wrote it. So with the switch on, an
- * attempt fails only where it would have failed without it. What was refused
- * is remembered (`Provider.offLearned`) only once a later send is answered. */
+ * A 400 or 422 to a body that carried such fields does not end the attempt: it
+ * is sent again, with the next option when the answer reads as a refusal of
+ * the field, else as the caller wrote it. So a provider's objection to the
+ * field is not what fails a call. (The extra sends still take time and count
+ * against the provider's own limits.) What was refused is remembered
+ * (`Provider.offLearned`) only once a later send is answered. */
 export class OffSwitch {
   private options: Record<string, any>[];
   private step = 0;
@@ -77,16 +79,25 @@ export class OffSwitch {
     return this.options[this.step] ?? {};
   }
 
+  /** Has this attempt been sent more than once? */
+  get resent(): boolean {
+    return this.step > 0;
+  }
+
   /** The provider answered `status` / `body`. True: send the attempt again
-   * (`fields` has moved on). */
-  again(status: number, body: string): boolean {
-    if (this.step >= this.options.length || (status !== 400 && status !== 422)) return false;
-    if (switchRefused(status, body)) {
-      this.refused.push(this.options[this.step]);
-      this.step += 1;
-    } else {
-      this.step = this.options.length; // not in words we know: the caller's request, untouched
-    }
+   * (`fields` has moved on). `coded = false`: an error object inside a 200
+   * that carried no usable status; the words alone decide. */
+  again(status: number, body: string, coded = true): boolean {
+    if (this.step >= this.options.length) return false;
+    const low = (body || "").toLowerCase();
+    // Groq: the MODEL failed (a tool call or JSON it wrote), and the body
+    // quotes what it wrote. Not about our field, whatever it says.
+    if (low.includes("failed_generation") || TOOL_GENERATION_HINTS.some((h) => low.includes(h))) return false;
+    const known = SWITCH_HINTS.some((h) => low.includes(h));
+    if (status !== 400 && status !== 422 && (coded || !known)) return false;
+    this.refused.push(this.options[this.step]);
+    // in words we do not know: straight to the caller's request, untouched
+    this.step = known ? this.step + 1 : this.options.length;
     return true;
   }
 

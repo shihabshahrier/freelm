@@ -10,6 +10,7 @@ from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, 
 from ._backoff import compute_delay
 from ._types import REASONING_PARAMS as _REASONING_PARAMS
 from .errors import (
+    _TOOL_GENERATION_HINTS,
     CONCURRENCY_RETRY,
     CONCURRENCY_STUCK_RETRY,
     CONCURRENCY_STUCK_WINDOW,
@@ -110,12 +111,12 @@ class OffSwitch:
     """The thinking-off fields of ONE attempt: which option is being sent, and
     what the model said to the ones before it.
 
-    A 400 or 422 to a body that carried such fields is never the end of the
-    attempt: it is sent again, with the next option when the answer reads as
-    a refusal of the field, else as the caller wrote it. So with the switch
-    on, an attempt fails only where it would have failed without it. What was
-    refused is remembered (``Provider.off_learned``) only once a later send
-    is answered."""
+    A 400 or 422 to a body that carried such fields does not end the attempt:
+    it is sent again, with the next option when the answer reads as a refusal
+    of the field, else as the caller wrote it. So a provider's objection to
+    the field is not what fails a call. (The extra sends still take time and
+    count against the provider's own limits.) What was refused is remembered
+    (``Provider.off_learned``) only once a later send is answered."""
 
     __slots__ = ("provider", "model", "options", "step", "refused")
 
@@ -130,16 +131,28 @@ class OffSwitch:
     def fields(self) -> Dict[str, Any]:
         return self.options[self.step] if self.step < len(self.options) else {}
 
-    def again(self, status: int, body: str) -> bool:
+    @property
+    def resent(self) -> bool:
+        """Has this attempt been sent more than once?"""
+        return self.step > 0
+
+    def again(self, status: int, body: str, coded: bool = True) -> bool:
         """The provider answered ``status`` / ``body``. True: send the attempt
-        again (``fields`` has moved on)."""
-        if not self.fields or status not in (400, 422):
+        again (``fields`` has moved on). ``coded=False``: an error object
+        inside a 200 that carried no usable status; the words alone decide."""
+        if not self.fields:
             return False
-        if switch_refused(status, body):
-            self.refused.append(self.fields)
-            self.step += 1
-        else:
-            self.step = len(self.options)  # not in words we know: the caller's request, untouched
+        low = (body or "").lower()
+        if "failed_generation" in low or any(h in low for h in _TOOL_GENERATION_HINTS):
+            # Groq: the MODEL failed (a tool call or JSON it wrote), and the
+            # body quotes what it wrote. Not about our field, whatever it says.
+            return False
+        known = any(h in low for h in _SWITCH_HINTS)
+        if status not in (400, 422) and (coded or not known):
+            return False
+        self.refused.append(self.fields)
+        # in words we do not know: straight to the caller's request, untouched
+        self.step = self.step + 1 if known else len(self.options)
         return True
 
     def answered(self) -> None:

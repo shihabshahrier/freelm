@@ -280,15 +280,104 @@ it.each([
   expect(calls[3].body.reasoning_effort).toBe("none"); // the switch still works for the next caller
 });
 
-it("a refusal in words we do not know falls back without learning", async () => {
-  const odd = () => new Response(JSON.stringify({ error: { message: "Unsupported parameter combination." } }), { status: 400 });
-  const calls = answers(odd, () => ok());
+it("a refusal in words we do not know goes straight to the caller's request", async () => {
+  // refuses the field, whichever value, in words that name nothing
+  const calls = mockFetch((_u, body) =>
+    "reasoning_effort" in body ? new Response(JSON.stringify({ error: { message: "Unsupported parameter combination." } }), { status: 400 }) : ok(),
+  );
+  const p = prov();
+  const llm = new FreeLLM([p], { hedge: false });
+  expect(await llm.text("hi", { reasoning: false })).toBe("ok");
+  expect(calls.length).toBe(2); // not on to the next option
+  expect("reasoning_effort" in calls[1].body).toBe(false);
+  expect(p.offFields("m")).toEqual(LOW); // the one that was sent is learned
+  expect(p.keys[0].lastError).toBeNull();
+  for (let i = 0; i < 4; i++) expect(await llm.text("hi", { reasoning: false })).toBe("ok");
+  // the second option went the same way once; after that the model costs no extra request
+  expect(calls.map((c) => c.body.reasoning_effort ?? null)).toEqual(["none", null, "low", null, null, null, null]);
+});
+
+it.each([
+  // Groq: the model wrote a tool call that could not be accepted, and the body quotes the model
+  {
+    error: {
+      message: "Failed to call a function. Please adjust your prompt.",
+      type: "invalid_request_error",
+      code: "tool_use_failed",
+      failed_generation: "I was thinking we should call save()",
+    },
+  },
+  { error: { message: "Failed to generate JSON.", code: "json_validate_failed", failed_generation: '{"reasoning": "let me think' } },
+])("the model's own failure is not a refusal: $error.code", async (body) => {
+  const calls = answers(() => new Response(JSON.stringify(body), { status: 400 }), () => ok());
+  const p = prov();
+  await expect(new FreeLLM([p], { hedge: false, maxAttempts: 1 }).text("hi", { reasoning: false })).rejects.toBeInstanceOf(FreeLLMError);
+  expect(calls.length).toBe(1);
+  expect(p._offRefused.size).toBe(0);
+  expect(p.offFields("m")).toEqual(OFF);
+});
+
+it.each([undefined, "400", "invalid_request_error"])("a refusal inside 200 needs no numeric code: %s", async (code) => {
+  const err: Record<string, any> = { message: "Reasoning is mandatory for this endpoint and cannot be disabled." };
+  if (code !== undefined) err.code = code;
+  const calls = answers(
+    () => new Response(JSON.stringify({ error: err }), { status: 200 }),
+    () => ok(),
+    () => sse(`data: ${JSON.stringify({ error: err })}\n\n`),
+    () => sse(SSE_OK),
+  );
   const p = prov();
   expect(await new FreeLLM([p], { hedge: false }).text("hi", { reasoning: false })).toBe("ok");
-  expect(calls.length).toBe(2); // straight to the caller's request
-  expect("reasoning_effort" in calls[1].body).toBe(false);
-  expect(p._offRefused.size).toBe(0);
+  expect(calls[1].body.reasoning_effort).toBe("low");
   expect(p.keys[0].lastError).toBeNull();
+  const q = prov();
+  expect((await collect(new FreeLLM([q], { hedge: false }).stream("hi", { reasoning: false }))).join("")).toBe("hi");
+  expect(calls.length).toBe(4);
+  expect(calls[3].body.reasoning_effort).toBe("low");
+  expect(q.keys[0].lastError).toBeNull();
+});
+
+it.each([
+  { message: "upstream connect error" }, // no code, and not about reasoning: an upstream failure, as before
+  { code: 429, message: "reasoning quota exceeded" }, // a code that says what it is
+  { code: 503, message: "the thinking backend is down" },
+])("other errors inside 200 are left alone: $message", async (err) => {
+  const calls = answers(() => new Response(JSON.stringify({ error: err }), { status: 200 }));
+  const p = prov();
+  await expect(new FreeLLM([p], { hedge: false, maxAttempts: 1 }).text("hi", { reasoning: false })).rejects.toBeInstanceOf(FreeLLMError);
+  expect(calls.length).toBe(1);
+  expect(p._offRefused.size).toBe(0);
+});
+
+it("what was learned is kept for an hour, not for ever", async () => {
+  const p = prov();
+  p.offLearned("m", [OFF], 100);
+  expect(p.offOptions("m", 100 + 3599)).toEqual([LOW]);
+  expect(p.offOptions("m", 100 + 3601)).toEqual([OFF, LOW]);
+  p.offLearned("m", [OFF, LOW], 5000);
+  expect(p.offFields("m", 5001)).toEqual({});
+  expect(p.offFields("m", 9000)).toEqual(OFF);
+
+  const calls = answers(MANDATORY, () => ok());
+  const q = prov();
+  q.offMemory = 0.05;
+  const llm = new FreeLLM([q], { hedge: false });
+  await llm.text("hi", { reasoning: false });
+  expect(q.offFields("m")).toEqual(LOW);
+  await new Promise((r) => setTimeout(r, 80));
+  await llm.text("hi", { reasoning: false });
+  expect(calls[2].body.reasoning_effort).toBe("none"); // asked again: it may have been chance
+});
+
+it("a null from the caller does not go upstream next to the switch", async () => {
+  const calls = answers(() => ok());
+  await new FreeLLM([prov()], { hedge: false, reasoning: false }).text("hi", { reasoning: null, thinking: null, include_reasoning: undefined } as any);
+  expect(calls[0].body.reasoning_effort).toBe("none");
+  for (const k of ["reasoning", "thinking", "include_reasoning"]) expect(k in calls[0].body).toBe(false);
+  // without the switch a null is the caller's business, as before
+  await new FreeLLM([prov()], { hedge: false }).text("hi", { thinking: null } as any);
+  expect(calls[1].body.thinking).toBeNull();
+  expect("reasoning_effort" in calls[1].body).toBe(false);
 });
 
 it("a refusal delivered with HTTP 200 is a refusal", async () => {
@@ -364,7 +453,7 @@ it("learning is per option and never for a router", () => {
   const p = prov();
   p.offLearned("m", [OFF]);
   p.offLearned("m", [OFF]); // the hedge learned the same thing
-  expect([...p._offRefused.get("m")!]).toEqual([JSON.stringify(OFF)]);
+  expect([...p._offRefused.get("m")!.keys()]).toEqual([JSON.stringify(OFF)]);
   expect(p.offFields("m")).toEqual(LOW);
   expect(p.offFields("other")).toEqual(OFF);
   const routers: Array<[Provider, string]> = [
@@ -427,6 +516,25 @@ it("a second send ends with the call: its deadline, the caller's abort, a hedge 
   await new Promise((r) => setTimeout(r, 30));
   expect(toA).toBe(2); // the loser was stopped, not sent a third time
   expect(a._offRefused.size).toBe(0);
+});
+
+it("a hedge that lost is timed from its last send, not from the refused one", async () => {
+  const a = prov("a");
+  const b = prov("b");
+  let toA = 0;
+  mockFetch(async (url, _b, init) => {
+    if (url.includes("b.test")) {
+      await new Promise((r) => setTimeout(r, 600));
+      return ok("from b");
+    }
+    if (toA++ > 0) return hangs(init);
+    await new Promise((r) => setTimeout(r, 400));
+    return MANDATORY();
+  });
+  expect(await new FreeLLM([a, b], { hedge: 0.05, strategy: "priority" }).text("hi", { reasoning: false })).toBe("from b");
+  expect(toA).toBe(2);
+  expect(a.keys[0].ewmaLatency).toBeGreaterThan(0);
+  expect(a.keys[0].ewmaLatency).toBeLessThan(450); // about 250 ms into its second send; 650 ms counted from the first
 });
 
 it("a 400 about reasoning without the switch is not retried", async () => {

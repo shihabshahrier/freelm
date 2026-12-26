@@ -15,7 +15,7 @@ import httpx
 from . import _engine as engine
 from . import discovery
 from ._state import StateStore
-from ._types import ChatResponse, Event, build_request
+from ._types import REASONING_PARAMS, ChatResponse, Event, build_request
 from ._version import __version__
 from .errors import ConfigError, ProviderError, RateLimited, Transient, classify
 from .providers.base import Provider
@@ -158,9 +158,14 @@ def _body(p: Any, req: Any, model: str, off: Dict[str, Any], stream: bool = Fals
     """The request body for one send of an attempt; ``off`` is the thinking-off
     fields it carries ({} = none)."""
     body = req.payload(model)
-    for k, v in off.items():
-        if body.get(k) is None:  # a field the caller passed as None is not theirs to keep
-            body[k] = v
+    if off:
+        # the switch is on only when the caller set no reasoning field to a
+        # value, so any that is here is a None: it says nothing, and must not
+        # go upstream as null next to ours
+        for k in REASONING_PARAMS:
+            if k in body and body[k] is None:
+                del body[k]
+        body.update(off)
     if stream:
         body["stream"] = True
     return p.adapt_payload(body)
@@ -172,6 +177,26 @@ def _no_resend(cand: Candidate, deadline: Optional[float]) -> bool:
 
 
 _NO_TIME = "timeout: no time left to ask again"
+
+
+def _error_in(r: httpx.Response) -> Any:
+    try:
+        data = r.json()
+    except ValueError:
+        return None
+    return data.get("error") if isinstance(data, dict) else None
+
+
+def _refused_in_200(off: Any, err: Any) -> bool:
+    """An error object delivered with HTTP 200 (a body, or a frame of a
+    stream): is it a refusal of the thinking-off fields? Its numeric ``code``
+    is its status, as in ``_error_frame``. Many carry none that can be used
+    (absent, "400", "invalid_request_error"); then the words alone decide."""
+    if not err:
+        return False
+    code = err.get("code") if isinstance(err, dict) else None
+    coded = isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 600
+    return off.again(code if coded else 0, err if isinstance(err, str) else json.dumps(err), coded=coded)
 
 
 def _has_output(chunk: Dict[str, Any]) -> bool:
@@ -436,7 +461,7 @@ class _BaseClient:
         for fut, (cand, t0) in list(running.items()):
             cand.dropped = True
             if winner_t0 is not None and t0 < winner_t0:
-                engine.apply_slow(cand, (now - t0) * 1000.0, now)
+                engine.apply_slow(cand, (now - max(t0, cand.sent_at)) * 1000.0, now)
             if isinstance(fut, asyncio.Future):
                 fut.cancel()
             fut.add_done_callback(lambda f: _release(f, cleanup))
@@ -690,7 +715,8 @@ class FreeLLM(_BaseClient):
         try:
             while True:
                 body = _body(p, req, cand.model, off.fields, stream=True)
-                cand.sent_at = time.monotonic()
+                if off.resent:
+                    cand.sent_at = time.monotonic()
                 with self._client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
                     if r.status_code != 200:
                         r.read()
@@ -710,7 +736,7 @@ class FreeLLM(_BaseClient):
                         if obj.get("error"):
                             exc = _error_frame(p, obj["error"])
                             # a refusal delivered as the stream's first frame: send again
-                            if sent or not off.again(exc.status, json.dumps(obj["error"])):
+                            if sent or not _refused_in_200(off, obj["error"]):
                                 raise exc
                             if _no_resend(cand, deadline):
                                 raise Transient(p.name, 0, _NO_TIME)
@@ -739,6 +765,8 @@ class FreeLLM(_BaseClient):
         while True:
             body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
+            if off.resent:
+                cand.sent_at = t0
             try:
                 r = self._client.post(
                     p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
@@ -751,8 +779,8 @@ class FreeLLM(_BaseClient):
             if r.status_code == 200:
                 try:
                     resp = _parse_ok(p, r, dt)
-                except ProviderError as exc:  # an error object delivered with HTTP 200
-                    if not off.again(exc.status, r.text):
+                except ProviderError:  # an error object delivered with HTTP 200
+                    if not _refused_in_200(off, _error_in(r)):
                         raise
                 else:
                     off.answered()
@@ -964,7 +992,8 @@ class AsyncFreeLLM(_BaseClient):
         try:
             while True:
                 body = _body(p, req, cand.model, off.fields, stream=True)
-                cand.sent_at = time.monotonic()
+                if off.resent:
+                    cand.sent_at = time.monotonic()
                 async with client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
                     if r.status_code != 200:
                         await r.aread()
@@ -984,7 +1013,7 @@ class AsyncFreeLLM(_BaseClient):
                         if obj.get("error"):
                             exc = _error_frame(p, obj["error"])
                             # a refusal delivered as the stream's first frame: send again
-                            if sent or not off.again(exc.status, json.dumps(obj["error"])):
+                            if sent or not _refused_in_200(off, obj["error"]):
                                 raise exc
                             if _no_resend(cand, deadline):
                                 raise Transient(p.name, 0, _NO_TIME)
@@ -1013,6 +1042,8 @@ class AsyncFreeLLM(_BaseClient):
         while True:
             body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
+            if off.resent:
+                cand.sent_at = t0
             try:
                 r = await client.post(
                     p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
@@ -1025,8 +1056,8 @@ class AsyncFreeLLM(_BaseClient):
             if r.status_code == 200:
                 try:
                     resp = _parse_ok(p, r, dt)
-                except ProviderError as exc:  # an error object delivered with HTTP 200
-                    if not off.again(exc.status, r.text):
+                except ProviderError:  # an error object delivered with HTTP 200
+                    if not _refused_in_200(off, _error_in(r)):
                         raise
                 else:
                     off.answered()

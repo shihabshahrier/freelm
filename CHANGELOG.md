@@ -47,18 +47,24 @@ All notable changes to `freelm` are documented here. Format follows
   It is built not to cost a call. A model that answers 400 or 422 to the
   field is asked again at once: with its next option when the answer talks
   about reasoning or thinking, otherwise exactly as the caller wrote the
-  request. That holds for an error object delivered with HTTP 200 and for
-  an error that is the first frame of a stream. So a provider's objection to
-  the field does not fail the call. A refusal is not counted against
-  the key or the model and is not one of the two rejections that end a
-  call. It costs one or two extra requests the first time such a model is
-  used; once the model has answered without the field, freelm stops sending
-  it that field until the process ends or `reset_keys()` is called. Nothing
+  request. The same goes for an error object delivered with HTTP 200 and
+  for an error that is the first frame of a stream. So a provider's
+  objection to the field is not what fails a call, and it is not counted
+  against the key or the model, or as one of the two rejections that end a
+  call. It costs one or two extra requests. Once the model has answered
+  without a field it objected to, freelm stops sending it that field for an
+  hour (or until `reset_keys()`), then asks again: "refused, then answered
+  without" can also be chance, or true of one kind of request only. Nothing
   is remembered for the router ids (`openrouter/free`, `kilo-auto/free`),
   which reach a different model each time, or from a request that fails
-  either way, so one caller's bad request cannot switch the option off for
-  the others. The cost of that caution: a request the provider rejects for
-  its own reasons is sent up to two more times before the error is reported.
+  either way, so a request that is simply wrong cannot switch the option
+  off for other callers. The cost of that caution: such a request is sent
+  up to two more times before its error is reported.
+
+  Not covered: a refusal that arrives in a stream after a first chunk, and
+  a stream answered with a plain JSON error body under HTTP 200. Those end
+  the attempt like any other error and the call moves on to the next
+  provider.
 
   A call that steers reasoning itself (`reasoning_effort`, `thinking`, a
   `reasoning` object or `include_reasoning`) is sent as written, and the

@@ -28,8 +28,8 @@ class Candidate:
     # monotonic time of this attempt's last sign of life before its first text
     # (a thinking model streaming its reasoning); 0.0 = none. Read by the hedge.
     alive_at: float = 0.0
-    # monotonic time the request now running was sent (a stream that had to be
-    # sent again starts its latency clock over); 0.0 = not sent yet
+    # monotonic time this attempt was last sent AGAIN (a refused thinking-off
+    # field): its latency is counted from there. 0.0 = sent once, as usual
     sent_at: float = 0.0
     # the call is over and this attempt lost or outlived it: send nothing more
     dropped: bool = False
