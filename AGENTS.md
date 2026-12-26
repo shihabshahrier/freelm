@@ -207,6 +207,22 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `transient_scope` (who a 429/5xx throttles) and `adapt_payload` (last look at
   the request body — Cloudflare adds `max_tokens`, since many Workers AI models
   stop at 256 tokens by default).
+- **Thinking off** (`reasoning=False` / `reasoning: false`, client option or
+  per call). `build_request`/`buildRequest` turns the boolean into
+  `ChatRequest.reasoning_off`/`reasoningOff`; a boolean is never sent
+  upstream, and a call that carries its own reasoning field (not None) keeps
+  the switch off. `_body`/`attemptBody` merges `Provider.off_fields(model)`
+  into the body. Each provider's `reasoning_off(model)` lists its options
+  best first, and ONLY ones seen working against the live API (the comment
+  carries the date and what was measured): do not add one from documentation.
+  A 400/422 whose body mentions reasoning or thinking, in answer to a body
+  that carried the fields (`engine.switch_refused`), is not an error:
+  `off_refused` moves that model to its next option and the SAME attempt is
+  sent again, before `classify` sees the response (a "not supported" body
+  would bench the model for an hour, and a 400 counts toward
+  `REJECTIONS_TO_RAISE`). The step is kept per provider instance, in memory.
+  The repeated request is not counted by the key's limiter. Routing never
+  reads the flag: `avoid_reasoning` still looks only at the cap.
 - **`serve`**: zero-dep OpenAI-compatible endpoint. Python: stdlib
   `ThreadingHTTPServer`, every request handed to one `AsyncFreeLLM` on a
   private loop thread (single-loop safety). TS: `node:http` loaded via

@@ -166,6 +166,13 @@ it), or an ordered fallback list `["vendor/id", "chat:fast"]`. Bias discovered l
 providers with `priority` (lower = first). Free model ids churn, so freelm discovers them live and benches retired or
 overloaded models on the first 404/410/503 instead of retrying them.
 
+Turn thinking off with `reasoning: false`: `llm.text("...", { reasoning: false })` for one call,
+`new FreeLLM(providers, { reasoning: false })` for every call (a call can still pass `reasoning: true`),
+`"reasoning": false` in a request to the gateway, or `freelm serve --no-reasoning` (`FREELM_REASONING=off`). Each
+provider has its own field for it and freelm sends the right one, so the option survives a failover. It is a request,
+not a guarantee: a model that cannot stop gets the lowest effort it accepts, and where no switch is known the request
+goes out unchanged. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object itself is sent as written.
+
 ## Reliability, observability, persistence
 
 - A slow or hung provider doesn't hold the call: after a few seconds (3× its usual latency, clamped; ~3 s for a
@@ -187,7 +194,7 @@ overloaded models on the first 404/410/503 instead of retrying them.
 ```bash
 npx freelm chat "explain failover in one line" --model chat:fast --stream
 npx freelm doctor [--json]
-npx freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-fallback]
+npx freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-fallback] [--no-reasoning]
 npx freelm claude [--model MODEL] [--log FILE] [--pass-keys] [claude arguments...]
 npx freelm codex [--model MODEL] [--log FILE] [--pass-keys] [codex arguments...]
 npx freelm models --provider groq
