@@ -201,6 +201,13 @@ _TOO_BIG_HINTS = (
 # failed"). The request is fine and the same model often succeeds next time, so
 # this is that model's failure: try the next model, do not blame the request.
 _TOOL_GENERATION_HINTS = ("tool_use_failed", "failed to call a function", "tool call validation failed")
+# Groq's JSON-mode twin, code "json_validate_failed", is NOT in this list on
+# purpose (tried and withdrawn in 0.7.7). When no model can write the JSON, or
+# the caller's token limit cuts every answer off, "next model" spends one
+# request per model and the caller gets NoProvidersAvailable in place of
+# Groq's own message. It stays a BadRequest: Groq is left after one request.
+# Tool calls above have the same weakness; a limit on such retries per
+# provider would let both be handled this way.
 # Groq locks a whole organization (code "organization_restricted", sent as a
 # 400): no key of that account works until Groq's support lifts it. Read only
 # on a response from Groq itself, so the same words passed through by a gateway

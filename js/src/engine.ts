@@ -110,6 +110,14 @@ export function soonestWait(
   return waits.length ? Math.min(...waits) : null;
 }
 
+/** An enabled key waiting out its own spending limit. `quota:<status>` on a key
+ * that is not disabled is left only by a limit with a known reset (an
+ * OpenRouter key's cap); `quota:<status>:model` is one paid model. */
+function restingOnSpendingLimit(k: any, now: number): boolean {
+  const err: string = k.lastError ?? "";
+  return !k.disabled && now < k.cooldownUntil && err.startsWith("quota:") && err.split(":").length === 2;
+}
+
 /** One line per provider that can't serve right now, saying why — appended to
  * NoProvidersAvailable so a failed call is self-explaining. */
 export function providerStatus(providers: any[], now: number): string[] {
@@ -125,8 +133,11 @@ export function providerStatus(providers: any[], now: number): string[] {
     } else if (!keys.some((k) => k.ready(now))) {
       const waits = keys.map((k) => k.waitTime(now)).filter((w): w is number => w !== null);
       const errs = [...new Set(keys.map((k) => k.lastError).filter(Boolean))].sort();
+      let why = errs.join(", ");
+      // without these words the line reads like a rate limit that clears in a moment
+      if (keys.some((k) => restingOnSpendingLimit(k, now))) why += ", key spending limit reached";
       const soon = waits.length ? ` ~${Math.max(1, Math.round(Math.min(...waits)))}s` : "";
-      out.push(`${p.name}: cooling down${soon}${errs.length ? ` (${errs.join(", ")})` : ""}`);
+      out.push(`${p.name}: cooling down${soon}${errs.length ? ` (${why})` : ""}`);
     } else if (p.models.length && !keys.some((k) => k.ready(now) && p.models.some((m: any) => p.modelReady(m.id, now) && k.modelReady(m.id, now)))) {
       // soonest a benched model comes back on a key that is not disabled
       const waits: number[] = [];
@@ -167,6 +178,20 @@ function refund(k: any): void {
   if (k.rpd !== null && k.rpdUsed > 0) k.rpdUsed--; // never reached inference -> give the daily slot back
 }
 
+/** Rest a key until `until`, unless it already rests for longer. Several
+ * attempts can be in flight on one key (concurrent calls, a call and its hedge)
+ * and their answers arrive in any order: a later, shorter one must not wake a
+ * key that an earlier answer put away for an hour. An answer that does not move
+ * the deadline does not replace its reason either. (Other paths still write
+ * `lastError` while a key rests: a success on an attempt already in flight
+ * clears it.) */
+function rest(k: any, until: number, why: string): void {
+  if (until >= k.cooldownUntil) {
+    k.cooldownUntil = until;
+    k.lastError = why;
+  }
+}
+
 /** Update key/model state after a failed attempt; raising is the caller's call. */
 export function applyError(c: Candidate, exc: ProviderError, now: number): void {
   const k = c.key;
@@ -180,10 +205,8 @@ export function applyError(c: Candidate, exc: ProviderError, now: number): void 
       k.lastError = `quota:${exc.status}:model`;
     } else if (exc.retryAfter !== null) {
       // a spending limit with a known reset (an OpenRouter key's weekly cap):
-      // rest the key, it comes back on its own. max(): a slower attempt on the
-      // same key must not shorten a rest already set
-      k.cooldownUntil = Math.max(k.cooldownUntil, now + exc.retryAfter);
-      k.lastError = `quota:${exc.status}`;
+      // rest the key, it comes back on its own
+      rest(k, now + exc.retryAfter, `quota:${exc.status}`);
     } else {
       k.disabled = true; // out of credits — won't recover without human action
       k.lastError = `quota:${exc.status}`;
@@ -200,8 +223,7 @@ export function applyError(c: Candidate, exc: ProviderError, now: number): void 
       k.benchModel(c.model, until);
       k.lastError = "rate_limited:model";
     } else {
-      k.cooldownUntil = now + (exc.retryAfter ?? 60);
-      k.lastError = "rate_limited";
+      rest(k, now + (exc.retryAfter ?? 60), "rate_limited");
     }
   } else if (exc instanceof ModelNotFound) {
     k.lastError = "model_missing"; // don't penalise the key for a bad model id
@@ -221,8 +243,7 @@ export function applyError(c: Candidate, exc: ProviderError, now: number): void 
     }
     k.breaker.onFailure(now);
     const delay = exc.retryAfter ?? computeDelay(k.breaker.failures);
-    k.cooldownUntil = now + Math.min(30, delay);
-    k.lastError = `transient:${exc.status}`;
+    rest(k, now + Math.min(30, delay), `transient:${exc.status}`);
   } else if (exc instanceof BadRequest) {
     k.lastError = `rejected:${exc.status}`; // the provider refused this request; the key is fine
     refund(k);
