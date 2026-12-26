@@ -44,7 +44,8 @@ function attemptBody(p: Provider, req: ChatRequest, model: string, off: Record<s
     // so any that is here is null or undefined: it says nothing, and must not
     // go upstream as null next to ours
     for (const k of REASONING_PARAMS) if (k in body && body[k] == null) delete body[k];
-    Object.assign(body, off);
+    // a provider's own field (not one of the four): the caller's value stays
+    for (const [k, v] of Object.entries(off)) if (body[k] == null) body[k] = v;
   }
   if (stream) body.stream = true;
   return p.adaptPayload(body);
@@ -207,7 +208,9 @@ function errorFrame(p: Provider, err: any): ProviderError {
  * "invalid_request_error"); then the words alone decide. */
 function refusedIn200(off: engine.OffSwitch, err: any): boolean {
   if (!err) return false;
-  const code = typeof err === "object" ? err.code : null;
+  let code = typeof err === "object" ? err.code : null;
+  // "429" is a status: read as "no code", its words could pass for a refusal
+  if (typeof code === "string" && /^[0-9]+$/.test(code)) code = Number(code);
   const coded = typeof code === "number" && code >= 400 && code < 600;
   return off.again(coded ? code : 0, typeof err === "string" ? err : JSON.stringify(err), coded);
 }
@@ -464,7 +467,7 @@ export class FreeLLM {
     const abandon = (winnerT0: number | null) => {
       const now = nowS();
       for (const r of running.splice(0)) {
-        if (winnerT0 !== null && r.t0 < winnerT0) engine.applySlow(r.cand, (now - Math.max(r.t0, r.cand.sentAt ?? 0)) * 1000, now);
+        if (winnerT0 !== null && r.t0 < winnerT0) engine.applySlow(r.cand, (now - r.t0) * 1000, now);
         r.ac.abort();
         r.unlink();
         void r.done.then((s) => {
@@ -569,7 +572,6 @@ export class FreeLLM {
       for (;;) {
         const body = attemptBody(p, req, cand.model, off.fields, false);
         const t0 = nowS();
-        if (off.resent) cand.sentAt = t0;
         let res: Response;
         try {
           res = await fetch(p.url, {

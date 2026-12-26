@@ -172,7 +172,8 @@ Turn thinking off with `reasoning: false`: `llm.text("...", { reasoning: false }
 the body of one `/v1/chat/completions` request. Each provider has its own field for it and freelm sends the right
 one, so the option survives a failover. It is a request, not a guarantee: a model that cannot stop gets the lowest
 effort it accepts, and where no switch is known the request goes out unchanged. A model that rejects the field is
-asked again without it in the same attempt, so its objection to the field does not fail the call. A call
+asked again without it in the same attempt, so its objection to the field normally
+does not fail the call. A call
 that sets `reasoning_effort`, `thinking` or a `reasoning` object itself is sent as written.
 
 ## Reliability, observability, persistence

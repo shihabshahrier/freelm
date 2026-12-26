@@ -99,14 +99,6 @@ def avoid_reasoning(req: Any) -> bool:
     return set(alias.strip().lower().split(":")) <= _OPEN_ALIASES
 
 
-def switch_refused(status: int, body: str) -> bool:
-    """Does this answer read as a refusal of the thinking-off field itself?"""
-    if status not in (400, 422):
-        return False
-    low = (body or "").lower()
-    return any(h in low for h in _SWITCH_HINTS)
-
-
 class OffSwitch:
     """The thinking-off fields of ONE attempt: which option is being sent, and
     what the model said to the ones before it.

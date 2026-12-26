@@ -325,7 +325,7 @@ Kilo, `reasoning_effort` for Requesty, NVIDIA NIM, Cohere and Gemini, `thinking`
 request, not a guarantee: a model that cannot stop (Groq gpt-oss, some Gemini and OpenRouter models) gets the lowest
 effort it accepts, and where no switch is known (Cerebras, OVHcloud, Cloudflare, custom endpoints) the request goes
 out unchanged. A model that rejects the field is asked again without it in the same attempt, so its objection to
-the field does not fail the call. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object
+the field normally does not fail the call. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object
 itself is sent as written.
 
 ## Configuration

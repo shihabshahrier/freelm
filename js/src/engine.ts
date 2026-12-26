@@ -46,13 +46,6 @@ export const THINKING_ROOM = 1024;
 // which is why nothing is remembered until the request works without the field.
 const SWITCH_HINTS = ["reasoning", "thinking"];
 
-/** Does this answer read as a refusal of the thinking-off field itself? */
-export function switchRefused(status: number, body: string): boolean {
-  if (status !== 400 && status !== 422) return false;
-  const low = (body || "").toLowerCase();
-  return SWITCH_HINTS.some((h) => low.includes(h));
-}
-
 /** The thinking-off fields of ONE attempt: which option is being sent, and
  * what the model said to the ones before it.
  *

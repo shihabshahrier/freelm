@@ -165,7 +165,9 @@ def _body(p: Any, req: Any, model: str, off: Dict[str, Any], stream: bool = Fals
         for k in REASONING_PARAMS:
             if k in body and body[k] is None:
                 del body[k]
-        body.update(off)
+        for k, v in off.items():
+            if body.get(k) is None:  # a provider's own field (not one of the four): the caller's value stays
+                body[k] = v
     if stream:
         body["stream"] = True
     return p.adapt_payload(body)
@@ -195,6 +197,8 @@ def _refused_in_200(off: Any, err: Any) -> bool:
     if not err:
         return False
     code = err.get("code") if isinstance(err, dict) else None
+    if isinstance(code, str) and code.isdigit():
+        code = int(code)  # "429" is a status: read as "no code", its words could pass for a refusal
     coded = isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 600
     return off.again(code if coded else 0, err if isinstance(err, str) else json.dumps(err), coded=coded)
 
@@ -461,7 +465,7 @@ class _BaseClient:
         for fut, (cand, t0) in list(running.items()):
             cand.dropped = True
             if winner_t0 is not None and t0 < winner_t0:
-                engine.apply_slow(cand, (now - max(t0, cand.sent_at)) * 1000.0, now)
+                engine.apply_slow(cand, (now - t0) * 1000.0, now)
             if isinstance(fut, asyncio.Future):
                 fut.cancel()
             fut.add_done_callback(lambda f: _release(f, cleanup))
@@ -765,8 +769,6 @@ class FreeLLM(_BaseClient):
         while True:
             body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
-            if off.resent:
-                cand.sent_at = t0
             try:
                 r = self._client.post(
                     p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)
@@ -1042,8 +1044,6 @@ class AsyncFreeLLM(_BaseClient):
         while True:
             body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
-            if off.resent:
-                cand.sent_at = t0
             try:
                 r = await client.post(
                     p.url, headers=p.headers(cand.key.key), json=body, timeout=_attempt_timeout(self.timeout, deadline)

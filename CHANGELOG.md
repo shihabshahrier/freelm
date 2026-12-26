@@ -49,9 +49,9 @@ All notable changes to `freelm` are documented here. Format follows
   about reasoning or thinking, otherwise exactly as the caller wrote the
   request. The same goes for an error object delivered with HTTP 200 and
   for an error that is the first frame of a stream. So a provider's
-  objection to the field is not what fails a call, and it is not counted
-  against the key or the model, or as one of the two rejections that end a
-  call. It costs one or two extra requests. Once the model has answered
+  objection to the field normally does not fail a call, and it is not
+  counted against the key or the model, or as one of the two rejections
+  that end a call. It costs one or two extra requests. Once the model has answered
   without a field it objected to, freelm stops sending it that field for an
   hour (or until `reset_keys()`), then asks again: "refused, then answered
   without" can also be chance, or true of one kind of request only. Nothing
@@ -62,9 +62,11 @@ All notable changes to `freelm` are documented here. Format follows
   up to two more times before its error is reported.
 
   Not covered: a refusal that arrives in a stream after a first chunk, and
-  a stream answered with a plain JSON error body under HTTP 200. Those end
-  the attempt like any other error and the call moves on to the next
-  provider.
+  a stream answered with a plain JSON error body under HTTP 200. Those are
+  handled like any other error from that provider. A refusal that arrives
+  after the call's deadline is not asked again and counts as a timeout. In
+  Python with `hedge=False`, a stream sent again shortly before the
+  deadline can run past it by up to one timeout.
 
   A call that steers reasoning itself (`reasoning_effort`, `thinking`, a
   `reasoning` object or `include_reasoning`) is sent as written, and the

@@ -341,6 +341,7 @@ it.each([
   { message: "upstream connect error" }, // no code, and not about reasoning: an upstream failure, as before
   { code: 429, message: "reasoning quota exceeded" }, // a code that says what it is
   { code: 503, message: "the thinking backend is down" },
+  { code: "429", message: "Rate limit reached for command-a-reasoning" }, // a status written as a string
 ])("other errors inside 200 are left alone: $message", async (err) => {
   const calls = answers(() => new Response(JSON.stringify({ error: err }), { status: 200 }));
   const p = prov();
@@ -378,6 +379,35 @@ it("a null from the caller does not go upstream next to the switch", async () =>
   await new FreeLLM([prov()], { hedge: false }).text("hi", { thinking: null } as any);
   expect(calls[1].body.thinking).toBeNull();
   expect("reasoning_effort" in calls[1].body).toBe(false);
+});
+
+it("a provider's own field never replaces the caller's value", async () => {
+  // a custom endpoint whose switch is a field freelm does not treat as reasoning
+  class Template extends Provider {
+    reasoningOff(_modelId: string): Record<string, any>[] {
+      return [{ chat_template_kwargs: { enable_thinking: false } }];
+    }
+  }
+  const calls = answers(() => ok());
+  const llm = new FreeLLM([new Template("k", opts("sw"))], { hedge: false, reasoning: false });
+  await llm.text("hi");
+  expect(calls[0].body.chat_template_kwargs).toEqual({ enable_thinking: false });
+  await llm.text("hi", { chat_template_kwargs: { foo: 1 } } as any);
+  expect(calls[1].body.chat_template_kwargs).toEqual({ foo: 1 });
+});
+
+it("the clock restarts only when a stream is really sent again", async () => {
+  const calls = answers(() => sse(SSE_OK), MANDATORY, () => sse(SSE_OK));
+  const p = prov();
+  const llm = new FreeLLM([p], { hedge: false }) as any;
+  const req = buildRequest("hi", "m", {}, false);
+  const once: any = { provider: p, key: p.keys[0], model: "m" };
+  await (await llm.openStream(once, req, false, new AbortController().signal)).gen.return(undefined);
+  expect(once.sentAt).toBeUndefined(); // sent once: every number as it was before the option existed
+  const twice: any = { provider: p, key: p.keys[0], model: "m" };
+  await (await llm.openStream(twice, req, false, new AbortController().signal)).gen.return(undefined);
+  expect(twice.sentAt).toBeGreaterThan(0);
+  expect(calls.length).toBe(3);
 });
 
 it("a refusal delivered with HTTP 200 is a refusal", async () => {
@@ -518,39 +548,34 @@ it("a second send ends with the call: its deadline, the caller's abort, a hedge 
   expect(a._offRefused.size).toBe(0);
 });
 
-it("a hedge that lost is timed from its last send, not from the refused one", async () => {
-  const a = prov("a");
-  const b = prov("b");
-  let toA = 0;
-  mockFetch(async (url, _b, init) => {
-    if (url.includes("b.test")) {
-      await new Promise((r) => setTimeout(r, 600));
-      return ok("from b");
-    }
-    if (toA++ > 0) return hangs(init);
-    await new Promise((r) => setTimeout(r, 400));
-    return MANDATORY();
-  });
-  expect(await new FreeLLM([a, b], { hedge: 0.05, strategy: "priority" }).text("hi", { reasoning: false })).toBe("from b");
-  expect(toA).toBe(2);
-  expect(a.keys[0].ewmaLatency).toBeGreaterThan(0);
-  expect(a.keys[0].ewmaLatency).toBeLessThan(450); // about 250 ms into its second send; 650 ms counted from the first
-});
-
 it("a 400 about reasoning without the switch is not retried", async () => {
   const calls = answers(MANDATORY);
   await expect(new FreeLLM([prov()], { hedge: false }).text("hi", { reasoning_effort: "none" })).rejects.toBeInstanceOf(BadRequest);
   expect(calls.length).toBe(1);
 });
 
-it("switchRefused reads status and words", () => {
-  expect(engine.switchRefused(400, "Reasoning is mandatory for this endpoint")).toBe(true);
-  expect(engine.switchRefused(422, "reasoning_effort 'none' is not supported for this model.")).toBe(true);
-  expect(engine.switchRefused(400, "Thinking level MINIMAL is not supported for this model.")).toBe(true);
-  expect(engine.switchRefused(400, "messages: field required")).toBe(false);
-  expect(engine.switchRefused(429, "reasoning quota exceeded")).toBe(false);
-  expect(engine.switchRefused(500, "reasoning backend down")).toBe(false);
-  expect(engine.switchRefused(400, "")).toBe(false);
+it.each([
+  [400, "Reasoning is mandatory for this endpoint", true, true, LOW],
+  [422, "reasoning_effort 'none' is not supported for this model.", true, true, LOW],
+  [400, "Thinking level MINIMAL is not supported for this model.", true, true, LOW],
+  [400, "messages: field required", true, true, {}], // not our words: as the caller wrote it
+  [400, "", true, true, {}],
+  [429, "reasoning quota exceeded", true, false, OFF],
+  [500, "reasoning backend down", true, false, OFF],
+  [0, "Reasoning is mandatory for this endpoint", false, true, LOW], // inside a 200, no usable code
+  [0, "upstream connect error", false, false, OFF],
+  [400, '{"error":{"code":"tool_use_failed","message":"Failed to call a function","failed_generation":"thinking"}}', true, false, OFF],
+  [400, "tool call validation failed: reasoning is not a parameter of save()", true, false, OFF],
+] as Array<[number, string, boolean, boolean, Record<string, any>]>)("what an answer does to the attempt: %i %s", (status, body, coded, again, then) => {
+  const sw = new engine.OffSwitch(prov(), buildRequest("hi", "m", {}, false), "m");
+  expect(sw.fields).toEqual(OFF);
+  expect(sw.resent).toBe(false);
+  expect(sw.again(status, body, coded)).toBe(again);
+  expect(sw.fields).toEqual(then);
+  expect(sw.resent).toBe(again); // with the next option, or as written: either way it goes out again
+  const plainSw = new engine.OffSwitch(prov(), buildRequest("hi", "m", {}), "m"); // the switch was not asked for
+  expect(plainSw.fields).toEqual({});
+  expect(plainSw.again(status, body, coded)).toBe(false);
 });
 
 // -- streams ---------------------------------------------------------------------------

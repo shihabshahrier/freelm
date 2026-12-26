@@ -318,6 +318,7 @@ def test_a_refusal_inside_200_needs_no_numeric_code(code):
     {"message": "upstream connect error"},  # no code, and not about reasoning: an upstream failure, as before
     {"code": 429, "message": "reasoning quota exceeded"},  # a code that says what it is
     {"code": 503, "message": "the thinking backend is down"},
+    {"code": "429", "message": "Rate limit reached for command-a-reasoning"},  # a status written as a string
 ])
 def test_other_errors_inside_200_are_left_alone(err):
     route = respx.post(URL).mock(return_value=httpx.Response(200, json={"error": err}))
@@ -445,7 +446,21 @@ def test_a_none_from_the_caller_does_not_go_upstream_next_to_the_switch():
 
 
 @respx.mock
-def test_a_hedge_that_lost_is_not_sent_again_and_is_timed_from_its_last_send():
+def test_a_providers_own_field_never_replaces_the_callers_value():
+    class Template(Provider):  # a custom endpoint whose switch is a field freelm does not treat as reasoning
+        def reasoning_off(self, model_id):
+            return [{"chat_template_kwargs": {"enable_thinking": False}}]
+
+    route = respx.post(URL).mock(return_value=httpx.Response(200, json=ok_payload("ok")))
+    llm = FreeLLM([prov(Template)], hedge=False, reasoning=False)
+    llm.text("hi")
+    assert sent(route)["chat_template_kwargs"] == {"enable_thinking": False}
+    llm.text("hi", chat_template_kwargs={"foo": 1})
+    assert sent(route)["chat_template_kwargs"] == {"foo": 1}
+
+
+@respx.mock
+def test_a_hedge_that_lost_is_not_sent_again():
     to_a = []  # counted as each request arrives (a route counts a call only once it is answered)
 
     def a_refuses_slowly(request):
@@ -464,30 +479,6 @@ def test_a_hedge_that_lost_is_not_sent_again_and_is_timed_from_its_last_send():
     time.sleep(0.5)  # a's refusal lands after the call is over
     assert len(to_a) == 1 and a._off_refused == {}
     time.sleep(0.2)
-
-    # still running when the hedge wins: slower than b by its LAST send, not by the refused one before it
-    sends = []
-
-    def a_refuses_then_hangs(request):
-        sends.append(time.monotonic())
-        if len(sends) == 1:
-            time.sleep(0.4)
-            return MANDATORY
-        time.sleep(1.0)
-        return httpx.Response(200, json=ok_payload("late"))
-
-    def b_answers_late(request):
-        time.sleep(0.6)
-        return httpx.Response(200, json=ok_payload("from b"))
-
-    respx.post("https://a2.test/v1/chat/completions").mock(side_effect=a_refuses_then_hangs)
-    respx.post("https://b2.test/v1/chat/completions").mock(side_effect=b_answers_late)
-    a2, b2 = prov(name="a2"), prov(name="b2")
-    assert FreeLLM([a2, b2], hedge=0.05, strategy="priority").text("hi", reasoning=False) == "from b"
-    assert len(sends) == 2
-    assert 0 < a2.keys[0].ewma_latency < 450  # about 250 ms into its second send; 650 ms counted from the first
-    time.sleep(0.9)
-    assert len(sends) == 2
 
 
 @respx.mock
@@ -519,6 +510,19 @@ def test_a_stream_sent_again_is_timed_from_the_send_that_answered():
     llm = FreeLLM([prov()], hedge=False, on_event=lambda e: e.kind == "success" and took.append(e.latency_ms))
     assert "".join(llm.stream("hi", reasoning=False)) == "hi"
     assert len(took) == 1 and took[0] < 250  # the refused send is not the model's speed
+
+
+@respx.mock
+def test_the_clock_restarts_only_when_a_stream_is_really_sent_again():
+    route = respx.post(URL).mock(side_effect=[httpx.Response(200, text=SSE_OK), MANDATORY, httpx.Response(200, text=SSE_OK)])
+    p = prov()
+    llm = FreeLLM([p], hedge=False)
+    once = Candidate(p, p.keys[0], "m")
+    llm._open(once, build_request("hi", "m", {}, False), False)[0].close()
+    assert once.sent_at == 0.0  # sent once: every number as it was before the option existed
+    twice = Candidate(p, p.keys[0], "m")
+    llm._open(twice, build_request("hi", "m", {}, False), False)[0].close()
+    assert twice.sent_at > 0.0 and route.call_count == 3
 
 
 @respx.mock
@@ -556,14 +560,26 @@ def test_a_400_about_reasoning_without_the_switch_is_not_retried():
     assert route.call_count == 1
 
 
-def test_switch_refused_reads_status_and_words():
-    assert engine.switch_refused(400, "Reasoning is mandatory for this endpoint")
-    assert engine.switch_refused(422, "reasoning_effort 'none' is not supported for this model.")
-    assert engine.switch_refused(400, "Thinking level MINIMAL is not supported for this model.")
-    assert not engine.switch_refused(400, "messages: field required")
-    assert not engine.switch_refused(429, "reasoning quota exceeded")
-    assert not engine.switch_refused(500, "reasoning backend down")
-    assert not engine.switch_refused(400, "")
+@pytest.mark.parametrize("status,body,coded,again,then", [
+    (400, "Reasoning is mandatory for this endpoint", True, True, LOW),
+    (422, "reasoning_effort 'none' is not supported for this model.", True, True, LOW),
+    (400, "Thinking level MINIMAL is not supported for this model.", True, True, LOW),
+    (400, "messages: field required", True, True, {}),  # not our words: as the caller wrote it
+    (400, "", True, True, {}),
+    (429, "reasoning quota exceeded", True, False, OFF),
+    (500, "reasoning backend down", True, False, OFF),
+    (0, "Reasoning is mandatory for this endpoint", False, True, LOW),  # inside a 200, no usable code
+    (0, "upstream connect error", False, False, OFF),
+    (400, '{"error":{"code":"tool_use_failed","message":"Failed to call a function","failed_generation":"thinking"}}', True, False, OFF),
+    (400, "tool call validation failed: reasoning is not a parameter of save()", True, False, OFF),
+])
+def test_what_an_answer_does_to_the_attempt(status, body, coded, again, then):
+    sw = engine.OffSwitch(prov(), build_request("hi", "m", {}, False), "m")
+    assert sw.fields == OFF and not sw.resent
+    assert sw.again(status, body, coded=coded) is again and sw.fields == then
+    assert sw.resent is again  # with the next option, or as written: either way it goes out again
+    plain = engine.OffSwitch(prov(), build_request("hi", "m", {}), "m")  # the switch was not asked for
+    assert plain.fields == {} and plain.again(status, body, coded=coded) is False
 
 
 # -- streams and the async client -----------------------------------------------------

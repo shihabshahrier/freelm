@@ -216,9 +216,10 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   ones seen working against the live API (the comment carries the date and
   what was measured): do not add one from documentation. One attempt owns an
   `engine.OffSwitch`: `_body`/`attemptBody` merges its current `fields` into
-  the body, and a 400/422 to a body that carried them is never the attempt's
-  end. `again()` moves to the next option when the answer mentions reasoning
-  or thinking (`switch_refused`), else straight to the request as written,
+  the body, and a 400/422 to a body that carried them does not end the
+  attempt (one exception below). `again()` moves to the next option when
+  the answer mentions reasoning or thinking, else straight to the request
+  as written,
   and the SAME attempt is sent again before `classify` sees the response (a
   "not supported" body would bench the model for an hour, and a 400 counts
   toward `REJECTIONS_TO_RAISE`). Same for an error object inside a 200 and
@@ -237,12 +238,18 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   or true only together with tools) and is cleared by `reset_keys`. Python
   checks `Candidate.dropped` and the deadline before a second send (a sync
   hedge loser cannot be cancelled); Node relies on its abort signals.
-  `Candidate.sent_at`/`sentAt` is set ONLY on a second send and restarts
-  that attempt's latency clock, so a caller without the option keeps every
-  number it had. Known gaps, on purpose: an error frame after any chunk
+  `Candidate.sent_at`/`sentAt` is set ONLY when a stream is sent a second
+  time and restarts its first-token clock, so a caller without the option
+  keeps every number it had. A hedge loser is still timed from its first
+  send: it never answered, nothing was learned, and the next call pays for
+  the refusal again. `_body`/`attemptBody` fills a field only where the
+  caller left none, so a custom provider's own field cannot replace a
+  caller's value. Known gaps, on purpose: an error frame after any chunk
   (a role-only one included) and a JSON error body answering a stream with
-  200 are not read as refusals; a Python stream with `hedge=False` sent
-  again just before the deadline still gets a full read timeout. The
+  200 are not read as refusals; a refusal that lands after the deadline is
+  a timeout and is charged to the key like one; a Python stream with
+  `hedge=False` sent again just before the deadline still gets a full read
+  timeout. The
   repeated request is not counted by the key's limiter. Routing never reads
   the flag: `avoid_reasoning` still looks only at the cap.
 - **`serve`**: zero-dep OpenAI-compatible endpoint. Python: stdlib
