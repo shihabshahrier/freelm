@@ -72,8 +72,9 @@ export class Provider {
   /** model id -> monotonic ts until which it is benched (retired, or throttled
    * upstream); the router skips benched models. */
   _modelUntil = new Map<string, number>();
-  /** model id -> how many of its `reasoningOff` options it has refused. */
-  _offStep = new Map<string, number>();
+  /** model id -> the `reasoningOff` options (as JSON) it refused, each one seen
+   * refused AND then seen to work without (see `offLearned`). */
+  _offRefused = new Map<string, Set<string>>();
 
   constructor(keys: string | string[], opts: ProviderOptions = {}) {
     const cls = this.constructor as typeof Provider;
@@ -114,19 +115,32 @@ export class Provider {
     return [];
   }
 
-  /** The thinking-off fields to send to `modelId` now ({} = none). */
-  offFields(modelId: string): Record<string, any> {
-    const options = this.reasoningOff(modelId);
-    const step = this._offStep.get(modelId) ?? 0;
-    return step < options.length ? { ...options[step] } : {};
+  /** Ids that hand the request to a different model each time: what one of
+   * them refuses says nothing about the next, so nothing is remembered. */
+  static routerIds: string[] = [];
+
+  /** `reasoningOff` without the options `modelId` is known to refuse. */
+  offOptions(modelId: string): Record<string, any>[] {
+    const refused = this._offRefused.get(modelId);
+    return this.reasoningOff(modelId)
+      .filter((o) => !refused?.has(JSON.stringify(o)))
+      .map((o) => ({ ...o }));
   }
 
-  /** `modelId` answered 400 to `fields`: use the next option from now on.
-   * (Two attempts refused at once move one step, not two.) */
-  offRefused(modelId: string, fields: Record<string, any>): void {
-    if (!Object.keys(fields).length) return;
-    if (JSON.stringify(this.offFields(modelId)) !== JSON.stringify(fields)) return;
-    this._offStep.set(modelId, (this._offStep.get(modelId) ?? 0) + 1);
+  /** The thinking-off fields to send to `modelId` first ({} = none). */
+  offFields(modelId: string): Record<string, any> {
+    return this.offOptions(modelId)[0] ?? {};
+  }
+
+  /** `modelId` answered 400 to each of `refused` in words about reasoning, and
+   * then answered the same request without them: do not send it those again.
+   * Only a refusal followed by an answer gets here, so a request that was
+   * wrong in itself teaches nothing. */
+  offLearned(modelId: string, refused: Record<string, any>[]): void {
+    if ((this.constructor as typeof Provider).routerIds.includes(modelId)) return;
+    let known = this._offRefused.get(modelId);
+    if (!known) this._offRefused.set(modelId, (known = new Set()));
+    for (const fields of refused) known.add(JSON.stringify(fields));
   }
 
   get url(): string {

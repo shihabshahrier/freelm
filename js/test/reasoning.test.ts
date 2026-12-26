@@ -12,6 +12,7 @@ import {
   Cohere,
   ConfigError,
   FreeLLM,
+  FreeLLMError,
   GoogleAIStudio,
   Groq,
   Kilo,
@@ -23,12 +24,16 @@ import {
   toSpecs,
   ZAI,
 } from "../src/index.js";
-import { createServer } from "../src/server.js";
+import { createServer, serve } from "../src/server.js";
 import { buildPayload, buildRequest } from "../src/types.js";
 import { collect, mockFetch, OK, sse } from "./helpers.js";
 
 vi.mock("../src/claude.js", async (importOriginal) => ({ ...(await importOriginal<any>()), runClaude: vi.fn(async () => 0) }));
 vi.mock("../src/codex.js", async (importOriginal) => ({ ...(await importOriginal<any>()), runCodex: vi.fn(async () => 0) }));
+vi.mock("../src/server.js", async (importOriginal) => ({
+  ...(await importOriginal<any>()),
+  serve: vi.fn(async () => ({ close: (done: () => void) => done() })),
+}));
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -49,8 +54,9 @@ const ok = (content = "ok") => new Response(OK(content), { status: 200 });
 
 /** A provider with a thinking-off switch and a fallback for it. */
 class Switchable extends Provider {
+  options: Record<string, any>[] = [OFF, LOW];
   reasoningOff(_modelId: string): Record<string, any>[] {
-    return [OFF, LOW];
+    return [...this.options];
   }
 }
 
@@ -172,6 +178,8 @@ it("the other providers", () => {
   const go = new GoogleAIStudio("k");
   expect(go.reasoningOff("gemini-3.5-flash")).toEqual([OFF, LOW]);
   expect(go.offFields("gemini-3.5-flash-lite")).toEqual({});
+  expect(go.offFields("models/gemini-3.5-flash")).toEqual(go.offFields("gemini-3.5-flash"));
+  expect(go.offFields("models/gemini-3.5-flash")).not.toEqual({});
   expect(go.offFields("gemma-3-27b-it")).toEqual({});
 });
 
@@ -247,24 +255,184 @@ it("a 400 about something else is still the caller's", async () => {
   const calls = answers(() => new Response(JSON.stringify({ error: { message: "messages: field required" } }), { status: 400 }));
   const p = prov();
   await expect(new FreeLLM([p], { hedge: false }).text("hi", { reasoning: false })).rejects.toBeInstanceOf(BadRequest);
-  expect(calls.length).toBe(1);
+  // asked once more as the caller wrote it (the words were not about our field), then given up
+  expect(calls.length).toBe(2);
+  expect("reasoning_effort" in calls[1].body).toBe(false);
   expect(p.offFields("m")).toEqual(OFF); // nothing learned from it
+  expect(p._offRefused.size).toBe(0);
+});
+
+it.each([
+  "Invalid schema for function 'save_reasoning': 'strict' is not a boolean", // the caller's tool
+  "invalid request: temperature must be between 0 and 1 (command-a-reasoning-08-2025)", // the model's own name
+])("a bad request that happens to say reasoning teaches nothing: %s", async (words) => {
+  let good = false;
+  const calls = mockFetch(() => (good ? ok() : new Response(JSON.stringify({ error: { message: words } }), { status: 400 })));
+  const p = prov();
+  const llm = new FreeLLM([p], { hedge: false });
+  await expect(llm.text("hi", { reasoning: false })).rejects.toBeInstanceOf(BadRequest);
+  expect(calls.length).toBe(3); // each option, then without
+  expect("reasoning_effort" in calls[2].body).toBe(false);
+  expect(p._offRefused.size).toBe(0);
+  expect(p.offFields("m")).toEqual(OFF);
+  good = true;
+  expect(await llm.text("hi", { reasoning: false })).toBe("ok");
+  expect(calls[3].body.reasoning_effort).toBe("none"); // the switch still works for the next caller
+});
+
+it("a refusal in words we do not know falls back without learning", async () => {
+  const odd = () => new Response(JSON.stringify({ error: { message: "Unsupported parameter combination." } }), { status: 400 });
+  const calls = answers(odd, () => ok());
+  const p = prov();
+  expect(await new FreeLLM([p], { hedge: false }).text("hi", { reasoning: false })).toBe("ok");
+  expect(calls.length).toBe(2); // straight to the caller's request
+  expect("reasoning_effort" in calls[1].body).toBe(false);
+  expect(p._offRefused.size).toBe(0);
+  expect(p.keys[0].lastError).toBeNull();
+});
+
+it("a refusal delivered with HTTP 200 is a refusal", async () => {
+  const wrapped = () =>
+    new Response(
+      JSON.stringify({
+        // the words sit past where an error message is cut
+        error: { code: 400, metadata: { raw: "x".repeat(400) }, message: "Reasoning is mandatory for this endpoint and cannot be disabled." },
+      }),
+      { status: 200 },
+    );
+  const calls = answers(wrapped, () => ok());
+  const p = prov();
+  expect(await new FreeLLM([p], { hedge: false }).text("hi", { reasoning: false })).toBe("ok");
+  expect(calls[1].body.reasoning_effort).toBe("low");
+  expect(p.offFields("m")).toEqual(LOW);
+  expect(p.keys[0].lastError).toBeNull();
+});
+
+it("a refusal as the first frame of a stream is a refusal", async () => {
+  const frame = 'data: {"error":{"code":400,"message":"Thinking level MINIMAL is not supported for this model."}}\n\n';
+  const calls = answers(() => sse(frame), () => sse(SSE_OK));
+  const p = prov();
+  expect((await collect(new FreeLLM([p], { hedge: false }).stream("hi", { reasoning: false }))).join("")).toBe("hi");
+  expect([calls[0].body.reasoning_effort, calls[1].body.reasoning_effort]).toEqual(["none", "low"]);
+  expect(p.offFields("m")).toEqual(LOW);
+  expect(p.keys[0].lastError).toBeNull();
+});
+
+it("an error frame after output is not asked again", async () => {
+  const cut =
+    'data: {"choices":[{"index":0,"delta":{"content":"par"}}]}\n\n' +
+    'data: {"error":{"code":400,"message":"reasoning backend closed the stream"}}\n\n';
+  const calls = answers(() => sse(cut));
+  const p = prov();
+  const got: string[] = [];
+  await expect(
+    (async () => {
+      for await (const t of new FreeLLM([p], { hedge: false }).stream("hi", { reasoning: false })) got.push(t);
+    })(),
+  ).rejects.toBeInstanceOf(FreeLLMError);
+  expect(got).toEqual(["par"]);
+  expect(calls.length).toBe(1);
+  expect(p._offRefused.size).toBe(0);
+});
+
+it("a field passed as null or undefined does not block the switch", async () => {
+  const calls = answers(() => ok(), () => ok(), () => sse(SSE_OK));
+  const llm = new FreeLLM([prov()], { hedge: false });
+  await llm.text("hi", { reasoning: false, reasoning_effort: undefined });
+  await llm.text("hi", { reasoning: false, reasoning_effort: null });
+  await collect(llm.stream("hi", { reasoning: false, reasoning_effort: null }));
+  expect(calls.map((c) => c.body.reasoning_effort)).toEqual(["none", "none", "none"]);
+});
+
+it("what was learned is forgotten on reset and survives a changed list", async () => {
+  const calls = answers(MANDATORY, () => ok());
+  const p = prov();
+  const llm = new FreeLLM([p], { hedge: false });
+  await llm.text("hi", { reasoning: false });
+  expect(p.offOptions("m")).toEqual([LOW]);
+  p.options = [LOW]; // discovery now knows the model cannot stop: the list got shorter
+  expect(p.offFields("m")).toEqual(LOW);
+  p.options = [OFF]; // or lost the option that worked
+  expect(p.offFields("m")).toEqual({});
+  p.options = [OFF, LOW];
+  llm.resetKeys();
+  expect(p.offFields("m")).toEqual(OFF);
+  expect(calls.length).toBe(2);
+});
+
+it("learning is per option and never for a router", () => {
+  const p = prov();
+  p.offLearned("m", [OFF]);
+  p.offLearned("m", [OFF]); // the hedge learned the same thing
+  expect([...p._offRefused.get("m")!]).toEqual([JSON.stringify(OFF)]);
+  expect(p.offFields("m")).toEqual(LOW);
+  expect(p.offFields("other")).toEqual(OFF);
+  const routers: Array<[Provider, string]> = [
+    [new OpenRouter("k", { discover: false }), "openrouter/free"],
+    [new Kilo(), "kilo-auto/free"],
+    [new Kilo(), "openrouter/free"],
+  ];
+  for (const [r, id] of routers) {
+    const before = r.offFields(id);
+    r.offLearned(id, [before]); // whichever model it reached refused; the next one may not
+    expect(r.offFields(id)).toEqual(before);
+    expect(r._offRefused.size).toBe(0);
+  }
+});
+
+it("a stream sent again is timed from the send that answered", async () => {
+  let n = 0;
+  mockFetch(async () => {
+    if (n++ > 0) return sse(SSE_OK);
+    await new Promise((r) => setTimeout(r, 300));
+    return MANDATORY();
+  });
+  const took: number[] = [];
+  const llm = new FreeLLM([prov()], { hedge: false, onEvent: (e) => e.kind === "success" && took.push(e.latencyMs ?? -1) });
+  expect((await collect(llm.stream("hi", { reasoning: false }))).join("")).toBe("hi");
+  expect(took.length).toBe(1);
+  expect(took[0]).toBeLessThan(250); // the refused send is not the model's speed
+});
+
+/** A fetch that never answers: it ends when the request is aborted. */
+const hangs = (init: any) =>
+  new Promise<Response>((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+
+it("a second send ends with the call: its deadline, the caller's abort, a hedge that won", async () => {
+  // the call's deadline
+  let calls = mockFetch((_u, _b, init) => (calls.length === 1 ? MANDATORY() : hangs(init)));
+  let p = prov();
+  await expect(new FreeLLM([p], { hedge: false, timeout: 0.2, maxAttempts: 1 }).text("hi", { reasoning: false })).rejects.toBeInstanceOf(FreeLLMError);
+  expect(calls.length).toBe(2);
+  expect(p._offRefused.size).toBe(0); // refused, but never seen to answer without
+
+  // the caller's abort
+  calls = mockFetch((_u, _b, init) => (calls.length === 1 ? MANDATORY() : hangs(init)));
+  p = prov();
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 50);
+  await expect(collect(new FreeLLM([p], { hedge: false }).stream("hi", { reasoning: false, signal: ac.signal }))).rejects.toThrow();
+  expect(calls.length).toBe(2);
+  expect(p._offRefused.size).toBe(0);
+
+  // a hedge that answers while the first provider is being asked again
+  const a = prov("a");
+  const b = prov("b");
+  let toA = 0;
+  calls = mockFetch((url, _b, init) => {
+    if (url.includes("b.test")) return ok("from b");
+    return toA++ === 0 ? MANDATORY() : hangs(init);
+  });
+  expect(await new FreeLLM([a, b], { hedge: 0.05, strategy: "priority" }).text("hi", { reasoning: false })).toBe("from b");
+  await new Promise((r) => setTimeout(r, 30));
+  expect(toA).toBe(2); // the loser was stopped, not sent a third time
+  expect(a._offRefused.size).toBe(0);
 });
 
 it("a 400 about reasoning without the switch is not retried", async () => {
   const calls = answers(MANDATORY);
   await expect(new FreeLLM([prov()], { hedge: false }).text("hi", { reasoning_effort: "none" })).rejects.toBeInstanceOf(BadRequest);
   expect(calls.length).toBe(1);
-});
-
-it("two refusals at once move one step", () => {
-  const p = prov();
-  const first = p.offFields("m");
-  p.offRefused("m", first);
-  p.offRefused("m", first); // the hedge's answer to the same fields
-  expect(p.offFields("m")).toEqual(LOW);
-  p.offRefused("m", {});
-  expect(p.offFields("m")).toEqual(LOW);
 });
 
 it("switchRefused reads status and words", () => {
@@ -389,4 +557,19 @@ it("the CLI flag and FREELM_REASONING reach the client", async () => {
     expect(fake.mock.calls[1][1].reasoning).toBe(false);
     expect(await main([name, "--no-reasoning=1"])).toBe(2); // a flag takes no value
   }
+});
+
+it("serve hands the flag to the gateway's client", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const fake = vi.mocked(serve as any);
+  for (const [args, want] of [[["serve"], null], [["serve", "--no-reasoning"], false]] as const) {
+    fake.mockClear();
+    const done = main([...args, "--quiet"]);
+    await vi.waitFor(() => expect(fake).toHaveBeenCalledTimes(1));
+    expect(fake.mock.calls[0][0].reasoning).toBe(want);
+    await new Promise((r) => setTimeout(r, 10)); // let it reach its wait for a signal
+    process.emit("SIGTERM");
+    expect(await done).toBe(0);
+  }
+  process.removeAllListeners("SIGINT");
 });

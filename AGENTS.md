@@ -211,18 +211,29 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   per call). `build_request`/`buildRequest` turns the boolean into
   `ChatRequest.reasoning_off`/`reasoningOff`; a boolean is never sent
   upstream, and a call that carries its own reasoning field (not None) keeps
-  the switch off. `_body`/`attemptBody` merges `Provider.off_fields(model)`
-  into the body. Each provider's `reasoning_off(model)` lists its options
-  best first, and ONLY ones seen working against the live API (the comment
-  carries the date and what was measured): do not add one from documentation.
-  A 400/422 whose body mentions reasoning or thinking, in answer to a body
-  that carried the fields (`engine.switch_refused`), is not an error:
-  `off_refused` moves that model to its next option and the SAME attempt is
-  sent again, before `classify` sees the response (a "not supported" body
-  would bench the model for an hour, and a 400 counts toward
-  `REJECTIONS_TO_RAISE`). The step is kept per provider instance, in memory.
-  The repeated request is not counted by the key's limiter. Routing never
-  reads the flag: `avoid_reasoning` still looks only at the cap.
+  the switch off (a field passed as None/null is overwritten). Each
+  provider's `reasoning_off(model)` lists its options best first, and ONLY
+  ones seen working against the live API (the comment carries the date and
+  what was measured): do not add one from documentation. One attempt owns an
+  `engine.OffSwitch`: `_body`/`attemptBody` merges its current `fields` into
+  the body, and a 400/422 to a body that carried them is never the attempt's
+  end. `again()` moves to the next option when the answer mentions reasoning
+  or thinking (`switch_refused`), else straight to the request as written,
+  and the SAME attempt is sent again before `classify` sees the response (a
+  "not supported" body would bench the model for an hour, and a 400 counts
+  toward `REJECTIONS_TO_RAISE`). Same for an error object inside a 200 and
+  for an error as a stream's first frame. NOTHING is saved on a refusal
+  alone: the words also appear in unrelated errors (a tool named
+  `save_reasoning`, a model id), and a saved guess would switch the option
+  off for every caller of a shared gateway. `answered()` saves the refused
+  options (`Provider.off_learned`, per provider instance, in memory, cleared
+  by `reset_keys`) only after a later send got an answer, and never for
+  `ROUTER_IDS`/`routerIds`. Python checks `Candidate.dropped` and the
+  deadline before a second send (a sync hedge loser cannot be cancelled);
+  Node relies on its abort signals. `Candidate.sent_at`/`sentAt` restarts a
+  stream's first-token clock at each send. The repeated request is not
+  counted by the key's limiter. Routing never reads the flag:
+  `avoid_reasoning` still looks only at the cap.
 - **`serve`**: zero-dep OpenAI-compatible endpoint. Python: stdlib
   `ThreadingHTTPServer`, every request handed to one `AsyncFreeLLM` on a
   private loop thread (single-loop safety). TS: `node:http` loaded via

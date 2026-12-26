@@ -35,6 +35,8 @@ class Kilo(Provider):
         kw.setdefault("free_only", True)
         super().__init__(keys or ANONYMOUS, **kw)
 
+    ROUTER_IDS = ("kilo-auto/free", "openrouter/free")
+
     def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
         # OpenRouter's field: it stopped the thinking of both nemotron routes
         # (2026-12-27). kilo-auto/free takes it and thinks anyway.

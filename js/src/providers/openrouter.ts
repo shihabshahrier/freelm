@@ -59,6 +59,8 @@ export class OpenRouter extends Provider {
    * `reasoning.mandatory` (tag "always-reasoning") answers 400 "Reasoning is
    * mandatory for this endpoint and cannot be disabled"; the lowest effort is
    * what it takes (flint: 44 reasoning tokens down to 14). */
+  static routerIds = ["openrouter/free"];
+
   reasoningOff(modelId: string): Record<string, any>[] {
     const low = { reasoning: { effort: "low" } };
     const spec = this.models.find((m) => m.id === modelId);

@@ -49,8 +49,10 @@ HEDGE_CHAT = (4.0, 12.0, 6.0)
 # request tries the models that don't think first (see ``avoid_reasoning``).
 THINKING_ROOM = 1024
 # A 400 or 422 that names one of these, in answer to a request that carried a
-# thinking-off field, is about that field: the model cannot stop thinking, or
-# not that way. It is not the caller's mistake and not a missing capability.
+# thinking-off field, is probably about that field: the model cannot stop
+# thinking, or not that way. Probably: a tool called `save_reasoning` or a
+# model id with "reasoning" in it puts the same words in an unrelated error,
+# which is why nothing is remembered until the request works without the field.
 _SWITCH_HINTS = ("reasoning", "thinking")
 # aliases that leave the choice to the router: `auto` / `chat`, alone or with a
 # hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
@@ -97,13 +99,53 @@ def avoid_reasoning(req: Any) -> bool:
 
 
 def switch_refused(status: int, body: str) -> bool:
-    """Did the provider refuse the thinking-off field itself? (See
-    ``Provider.reasoning_off``: the attempt is then sent again with the next
-    option, or without one.)"""
+    """Does this answer read as a refusal of the thinking-off field itself?"""
     if status not in (400, 422):
         return False
     low = (body or "").lower()
     return any(h in low for h in _SWITCH_HINTS)
+
+
+class OffSwitch:
+    """The thinking-off fields of ONE attempt: which option is being sent, and
+    what the model said to the ones before it.
+
+    A 400 or 422 to a body that carried such fields is never the end of the
+    attempt: it is sent again, with the next option when the answer reads as
+    a refusal of the field, else as the caller wrote it. So with the switch
+    on, an attempt fails only where it would have failed without it. What was
+    refused is remembered (``Provider.off_learned``) only once a later send
+    is answered."""
+
+    __slots__ = ("provider", "model", "options", "step", "refused")
+
+    def __init__(self, provider: Any, req: Any, model: str) -> None:
+        self.provider = provider
+        self.model = model
+        self.options: List[Dict[str, Any]] = provider.off_options(model) if req.reasoning_off else []
+        self.step = 0
+        self.refused: List[Dict[str, Any]] = []
+
+    @property
+    def fields(self) -> Dict[str, Any]:
+        return self.options[self.step] if self.step < len(self.options) else {}
+
+    def again(self, status: int, body: str) -> bool:
+        """The provider answered ``status`` / ``body``. True: send the attempt
+        again (``fields`` has moved on)."""
+        if not self.fields or status not in (400, 422):
+            return False
+        if switch_refused(status, body):
+            self.refused.append(self.fields)
+            self.step += 1
+        else:
+            self.step = len(self.options)  # not in words we know: the caller's request, untouched
+        return True
+
+    def answered(self) -> None:
+        if self.refused:
+            self.provider.off_learned(self.model, self.refused)
+            self.refused = []
 
 
 def hedge_delay(cand: Candidate, setting: Union[bool, float, None], stream: bool) -> Optional[float]:

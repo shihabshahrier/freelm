@@ -89,8 +89,9 @@ class Provider:
         # model id -> monotonic ts until which it is benched (retired, or
         # throttled upstream); the router skips benched models.
         self._model_until: Dict[str, float] = {}
-        # model id -> how many of its ``reasoning_off`` options it has refused
-        self._off_step: Dict[str, int] = {}
+        # model id -> the ``reasoning_off`` options it refused, each one seen
+        # refused AND then seen to work without (see ``off_learned``)
+        self._off_refused: Dict[str, List[Dict[str, Any]]] = {}
 
     # -- request shaping -------------------------------------------------
     @property
@@ -125,17 +126,31 @@ class Provider:
         working against the live API belong here."""
         return []
 
-    def off_fields(self, model_id: str) -> Dict[str, Any]:
-        """The thinking-off fields to send to ``model_id`` now ({} = none)."""
-        options = self.reasoning_off(model_id)
-        step = self._off_step.get(model_id, 0)
-        return dict(options[step]) if step < len(options) else {}
+    # Ids that hand the request to a different model each time: what one of
+    # them refuses says nothing about the next, so nothing is remembered.
+    ROUTER_IDS: Sequence[str] = ()
 
-    def off_refused(self, model_id: str, fields: Dict[str, Any]) -> None:
-        """``model_id`` answered 400 to ``fields``: use the next option from
-        now on. (Two attempts refused at once move one step, not two.)"""
-        if fields and self.off_fields(model_id) == fields:
-            self._off_step[model_id] = self._off_step.get(model_id, 0) + 1
+    def off_options(self, model_id: str) -> List[Dict[str, Any]]:
+        """``reasoning_off`` without the options ``model_id`` is known to refuse."""
+        refused = self._off_refused.get(model_id, ())
+        return [dict(o) for o in self.reasoning_off(model_id) if o not in refused]
+
+    def off_fields(self, model_id: str) -> Dict[str, Any]:
+        """The thinking-off fields to send to ``model_id`` first ({} = none)."""
+        options = self.off_options(model_id)
+        return options[0] if options else {}
+
+    def off_learned(self, model_id: str, refused: Sequence[Dict[str, Any]]) -> None:
+        """``model_id`` answered 400 to each of ``refused`` in words about
+        reasoning, and then answered the same request without them: do not
+        send it those again. Only a refusal followed by an answer gets here,
+        so a request that was wrong in itself teaches nothing."""
+        if model_id in self.ROUTER_IDS:
+            return
+        known = self._off_refused.setdefault(model_id, [])
+        for fields in refused:
+            if fields not in known:
+                known.append(dict(fields))
 
     def resolve_models(self, alias: Union[str, Sequence[str]]) -> List[str]:
         """Resolve an alias — or an ordered list of aliases (per-call fallback

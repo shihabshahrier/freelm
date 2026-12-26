@@ -26,6 +26,8 @@ export class Kilo extends Provider {
   }
   /** OpenRouter's field: it stopped the thinking of both nemotron routes
    * (2026-12-27). kilo-auto/free takes it and thinks anyway. */
+  static routerIds = ["kilo-auto/free", "openrouter/free"];
+
   reasoningOff(_modelId: string): Record<string, any>[] {
     return [{ reasoning: { enabled: false } }];
   }

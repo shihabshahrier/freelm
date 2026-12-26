@@ -13,6 +13,9 @@ export interface Candidate {
   /** Monotonic seconds of this attempt's last sign of life before its first
    * text (a thinking model streaming its reasoning). Read by the hedge. */
   aliveAt?: number;
+  /** Monotonic seconds the request now running was sent (a stream that had to
+   * be sent again starts its latency clock over). */
+  sentAt?: number;
 }
 
 /** [provider, modelIds] pairs this alias may use, in the given order. A

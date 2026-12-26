@@ -112,7 +112,7 @@ class GoogleAIStudio(Provider):
         # "low" follows: 4-hydrogen answered with it (43 hidden tokens); the
         # other two were not answering that day, with or without the field.
         # The lite models do not think: left alone.
-        if model_id.startswith("gemini") and "lite" not in model_id:
+        if "gemini" in model_id and "lite" not in model_id:  # also `models/gemini-...`
             return [{"reasoning_effort": "none"}, {"reasoning_effort": "low"}]
         return []
 

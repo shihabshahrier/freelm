@@ -38,19 +38,63 @@ export const HEDGE_CHAT: readonly [number, number, number] = [4, 12, 6];
  * an output cap below this can be used up before any answer text exists. Such
  * a request tries the models that don't think first (see `avoidReasoning`). */
 export const THINKING_ROOM = 1024;
-/** Request fields that ask for reasoning or steer it: the caller knows about it. */
 // A 400 or 422 that names one of these, in answer to a request that carried a
-// thinking-off field, is about that field: the model cannot stop thinking, or
-// not that way. It is not the caller's mistake and not a missing capability.
+// thinking-off field, is probably about that field: the model cannot stop
+// thinking, or not that way. Probably: a tool called `save_reasoning` or a
+// model id with "reasoning" in it puts the same words in an unrelated error,
+// which is why nothing is remembered until the request works without the field.
 const SWITCH_HINTS = ["reasoning", "thinking"];
 
-/** Did the provider refuse the thinking-off field itself? (See
- * `Provider.reasoningOff`: the attempt is then sent again with the next option,
- * or without one.) */
+/** Does this answer read as a refusal of the thinking-off field itself? */
 export function switchRefused(status: number, body: string): boolean {
   if (status !== 400 && status !== 422) return false;
   const low = (body || "").toLowerCase();
   return SWITCH_HINTS.some((h) => low.includes(h));
+}
+
+/** The thinking-off fields of ONE attempt: which option is being sent, and
+ * what the model said to the ones before it.
+ *
+ * A 400 or 422 to a body that carried such fields is never the end of the
+ * attempt: it is sent again, with the next option when the answer reads as a
+ * refusal of the field, else as the caller wrote it. So with the switch on, an
+ * attempt fails only where it would have failed without it. What was refused
+ * is remembered (`Provider.offLearned`) only once a later send is answered. */
+export class OffSwitch {
+  private options: Record<string, any>[];
+  private step = 0;
+  private refused: Record<string, any>[] = [];
+
+  constructor(
+    private provider: any,
+    req: { reasoningOff?: boolean },
+    private model: string,
+  ) {
+    this.options = req.reasoningOff ? provider.offOptions(model) : [];
+  }
+
+  get fields(): Record<string, any> {
+    return this.options[this.step] ?? {};
+  }
+
+  /** The provider answered `status` / `body`. True: send the attempt again
+   * (`fields` has moved on). */
+  again(status: number, body: string): boolean {
+    if (this.step >= this.options.length || (status !== 400 && status !== 422)) return false;
+    if (switchRefused(status, body)) {
+      this.refused.push(this.options[this.step]);
+      this.step += 1;
+    } else {
+      this.step = this.options.length; // not in words we know: the caller's request, untouched
+    }
+    return true;
+  }
+
+  answered(): void {
+    if (!this.refused.length) return;
+    this.provider.offLearned(this.model, this.refused);
+    this.refused = [];
+  }
 }
 /** Aliases that leave the choice to the router: `auto` / `chat`, alone or with a
  * hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own

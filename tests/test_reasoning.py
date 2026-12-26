@@ -3,6 +3,7 @@ own request fields; a model that refuses them is asked again without."""
 import asyncio
 import json
 import threading
+import time
 import urllib.request
 
 import httpx
@@ -18,6 +19,7 @@ from freelm import (
     Cohere,
     ConfigError,
     FreeLLM,
+    FreeLLMError,
     GoogleAIStudio,
     Groq,
     Kilo,
@@ -32,6 +34,7 @@ from freelm._types import build_request
 from freelm.config import PROVIDER_ENV
 from freelm.discovery import to_specs
 from freelm.server import make_server
+from freelm.strategy import Candidate
 
 URL = "https://sw.test/v1/chat/completions"
 OFF = {"reasoning_effort": "none"}
@@ -157,6 +160,7 @@ def test_the_other_providers():
     go = GoogleAIStudio("k")
     assert go.reasoning_off("gemini-3.5-flash") == [OFF, LOW]
     assert go.off_fields("gemini-3.5-flash-lite") == {} and go.off_fields("gemma-3-27b-it") == {}
+    assert go.off_fields("models/gemini-3.5-flash") == go.off_fields("gemini-3.5-flash") != {}
 
 
 # -- on the wire ----------------------------------------------------------------------
@@ -234,7 +238,161 @@ def test_a_400_about_something_else_is_still_the_callers():
     p = prov()
     with pytest.raises(BadRequest):
         FreeLLM([p], hedge=False).text("hi", reasoning=False)
-    assert route.call_count == 1 and p.off_fields("m") == OFF  # nothing learned from it
+    # asked once more as the caller wrote it (the words were not about our field), then given up
+    assert route.call_count == 2 and "reasoning_effort" not in sent(route)
+    assert p.off_fields("m") == OFF and p._off_refused == {}  # nothing learned from it
+
+
+@respx.mock
+@pytest.mark.parametrize("words", [
+    "Invalid schema for function 'save_reasoning': 'strict' is not a boolean",  # the caller's tool
+    "invalid request: temperature must be between 0 and 1 (command-a-reasoning-08-2025)",  # the model's own name
+])
+def test_a_bad_request_that_happens_to_say_reasoning_teaches_nothing(words):
+    route = respx.post(URL).mock(return_value=httpx.Response(400, json={"error": {"message": words}}))
+    p = prov()
+    llm = FreeLLM([p], hedge=False)
+    with pytest.raises(BadRequest):
+        llm.text("hi", reasoning=False)
+    assert route.call_count == 3 and "reasoning_effort" not in sent(route)  # each option, then without
+    assert p._off_refused == {} and p.off_fields("m") == OFF
+    route.mock(return_value=httpx.Response(200, json=ok_payload("ok")))
+    assert llm.text("hi", reasoning=False) == "ok"
+    assert sent(route)["reasoning_effort"] == "none"  # the switch still works for the next caller
+
+
+@respx.mock
+def test_a_refusal_in_words_we_do_not_know_falls_back_without_learning():
+    odd = httpx.Response(400, json={"error": {"message": "Unsupported parameter combination."}})
+    route = respx.post(URL).mock(side_effect=[odd, httpx.Response(200, json=ok_payload("ok"))])
+    p = prov()
+    assert FreeLLM([p], hedge=False).text("hi", reasoning=False) == "ok"
+    assert route.call_count == 2 and "reasoning_effort" not in sent(route)  # straight to the caller's request
+    assert p._off_refused == {} and p.keys[0].last_error is None
+
+
+@respx.mock
+def test_a_refusal_delivered_with_http_200_is_a_refusal():
+    wrapped = httpx.Response(200, json={"error": {
+        "code": 400, "metadata": {"raw": "x" * 400},  # the words sit past where an error message is cut
+        "message": "Reasoning is mandatory for this endpoint and cannot be disabled."}})
+    route = respx.post(URL).mock(side_effect=[wrapped, httpx.Response(200, json=ok_payload("ok"))])
+    p = prov()
+    assert FreeLLM([p], hedge=False).text("hi", reasoning=False) == "ok"
+    assert sent(route)["reasoning_effort"] == "low" and p.off_fields("m") == LOW
+    assert p.keys[0].last_error is None
+
+
+@respx.mock
+def test_a_refusal_as_the_first_frame_of_a_stream_is_a_refusal():
+    frame = 'data: {"error":{"code":400,"message":"Thinking level MINIMAL is not supported for this model."}}\n\n'
+    route = respx.post(URL).mock(side_effect=[httpx.Response(200, text=frame), httpx.Response(200, text=SSE_OK),
+                                              httpx.Response(200, text=frame), httpx.Response(200, text=SSE_OK)])
+    p = prov()
+    assert "".join(FreeLLM([p], hedge=False).stream("hi", reasoning=False)) == "hi"
+    assert sent(route, 1)["reasoning_effort"] == "low" and p.off_fields("m") == LOW
+    assert p.keys[0].last_error is None
+    q = prov()
+
+    async def main():
+        async with AsyncFreeLLM([q], hedge=False) as llm:
+            return "".join([t async for t in llm.astream("hi", reasoning=False)])
+
+    assert asyncio.run(main()) == "hi"
+    assert sent(route, 2)["reasoning_effort"] == "none" and sent(route, 3)["reasoning_effort"] == "low"
+    assert q.off_fields("m") == LOW
+
+
+@respx.mock
+def test_an_error_frame_after_output_is_not_asked_again():
+    cut = ('data: {"choices":[{"index":0,"delta":{"content":"par"}}]}\n\n'
+           'data: {"error":{"code":400,"message":"reasoning backend closed the stream"}}\n\n')
+    route = respx.post(URL).mock(return_value=httpx.Response(200, text=cut))
+    p = prov()
+    got = []
+    with pytest.raises(FreeLLMError):
+        for t in FreeLLM([p], hedge=False).stream("hi", reasoning=False):
+            got.append(t)
+    assert got == ["par"] and route.call_count == 1 and p._off_refused == {}
+
+
+@respx.mock
+def test_a_field_passed_as_none_does_not_block_the_switch():
+    route = respx.post(URL).mock(return_value=httpx.Response(200, json=ok_payload("ok")))
+    llm = FreeLLM([prov()], hedge=False)
+    llm.text("hi", reasoning=False, reasoning_effort=None)
+    assert sent(route)["reasoning_effort"] == "none"
+    route.mock(return_value=httpx.Response(200, text=SSE_OK))
+    assert "".join(llm.stream("hi", reasoning=False, reasoning_effort=None)) == "hi"
+    assert sent(route)["reasoning_effort"] == "none" and route.call_count == 2
+
+
+@respx.mock
+def test_what_was_learned_is_forgotten_on_reset_and_survives_a_changed_list():
+    route = respx.post(URL).mock(side_effect=[MANDATORY, httpx.Response(200, json=ok_payload("ok"))])
+    p = prov()
+    llm = FreeLLM([p], hedge=False)
+    llm.text("hi", reasoning=False)
+    assert p.off_options("m") == [LOW]
+    p.OPTIONS = [LOW]  # discovery now knows the model cannot stop: the list got shorter
+    assert p.off_fields("m") == LOW
+    p.OPTIONS = [OFF]  # or lost the option that worked
+    assert p.off_fields("m") == {}
+    p.OPTIONS = [OFF, LOW]
+    llm.reset_keys()
+    assert p.off_fields("m") == OFF and route.call_count == 2
+
+
+def test_learning_is_per_option_and_never_for_a_router():
+    p = prov()
+    p.off_learned("m", [OFF])
+    p.off_learned("m", [OFF])  # the hedge learned the same thing
+    assert p._off_refused == {"m": [OFF]} and p.off_fields("m") == LOW and p.off_fields("other") == OFF
+    for cls, router in ((OpenRouter, "openrouter/free"), (Kilo, "kilo-auto/free"), (Kilo, "openrouter/free")):
+        r = cls("k", discover=False) if cls is OpenRouter else cls()
+        before = r.off_fields(router)
+        r.off_learned(router, [before])  # whichever model it reached refused; the next one may not
+        assert r.off_fields(router) == before and r._off_refused == {}
+
+
+@respx.mock
+def test_a_stream_sent_again_is_timed_from_the_send_that_answered():
+    def slow_refusal(request):
+        time.sleep(0.3)
+        return MANDATORY
+
+    respx.post(URL).mock(side_effect=[slow_refusal, httpx.Response(200, text=SSE_OK)])
+    took = []
+    llm = FreeLLM([prov()], hedge=False, on_event=lambda e: e.kind == "success" and took.append(e.latency_ms))
+    assert "".join(llm.stream("hi", reasoning=False)) == "hi"
+    assert len(took) == 1 and took[0] < 250  # the refused send is not the model's speed
+
+
+@respx.mock
+def test_no_second_send_once_the_call_is_out_of_time_or_over():
+    def slow_refusal(request):
+        time.sleep(0.25)
+        return MANDATORY
+
+    route = respx.post(URL).mock(side_effect=slow_refusal)
+    p = prov()
+    with pytest.raises(FreeLLMError):
+        FreeLLM([p], hedge=False, timeout=0.2, max_attempts=1).text("hi", reasoning=False)
+    assert route.call_count == 1 and p._off_refused == {}
+    q = prov()
+    with pytest.raises(FreeLLMError):
+        "".join(FreeLLM([q], hedge=False, timeout=0.2, max_attempts=1).stream("hi", reasoning=False))
+    assert route.call_count == 2 and q._off_refused == {}
+
+    # an attempt the call has already left (a hedge that lost) stops at the refusal too
+    route.mock(side_effect=None, return_value=MANDATORY)
+    p = prov()
+    llm = FreeLLM([p], hedge=False)
+    cand = Candidate(p, p.keys[0], "m")
+    cand.dropped = True
+    with pytest.raises(FreeLLMError, match="no time left"):
+        llm._do(cand, build_request("hi", "m", {}, False), None)
+    assert route.call_count == 3
 
 
 @respx.mock
@@ -243,16 +401,6 @@ def test_a_400_about_reasoning_without_the_switch_is_not_retried():
     with pytest.raises(BadRequest):
         FreeLLM([prov()], hedge=False).text("hi", reasoning_effort="none")  # the caller's own field
     assert route.call_count == 1
-
-
-def test_two_refusals_at_once_move_one_step():
-    p = prov()
-    first = p.off_fields("m")
-    p.off_refused("m", first)
-    p.off_refused("m", first)  # the hedge's answer to the same fields
-    assert p.off_fields("m") == LOW
-    p.off_refused("m", {})
-    assert p.off_fields("m") == LOW
 
 
 def test_switch_refused_reads_status_and_words():

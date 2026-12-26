@@ -68,6 +68,8 @@ class OpenRouter(Provider):
             return "upstream"  # the free model is throttled for everyone, not just this key
         return "key"
 
+    ROUTER_IDS = ("openrouter/free",)
+
     def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
         # `reasoning.enabled: false` stopped the thinking of the nemotron models
         # and of openrouter/free (2026-12-27; the gemma and particle routes were

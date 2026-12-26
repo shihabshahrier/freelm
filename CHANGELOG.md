@@ -16,10 +16,11 @@ All notable changes to `freelm` are documented here. Format follows
   - every call of a client: `FreeLLM.from_env(reasoning=False)` (Node:
     `new FreeLLM(providers, { reasoning: false })`). A call can still pass
     `reasoning=True` to let that one think;
-  - the gateway: `"reasoning": false` in a request body, or
-    `freelm serve --no-reasoning` (env `FREELM_REASONING=off`) for every
-    request, the Anthropic and Responses endpoints included. `freelm chat`,
-    `freelm claude` and `freelm codex` take the same flag.
+  - the gateway: `freelm serve --no-reasoning` (env `FREELM_REASONING=off`)
+    for every request on all three endpoints, or `"reasoning": false` in the
+    body of one `/v1/chat/completions` request (the Anthropic and Responses
+    endpoints have no such body field). `freelm chat`, `freelm claude` and
+    `freelm codex` take the same flag.
 
   freelm sends each provider its own field, so the option survives a
   failover: `reasoning.enabled` for OpenRouter and Kilo, `reasoning_effort`
@@ -41,13 +42,23 @@ All notable changes to `freelm` are documented here. Format follows
   kilo-auto/free). Where no switch was seen working (Cerebras, OVHcloud,
   Cloudflare, Mistral, a custom endpoint, and the NIM and Cohere models not
   named above) the request goes out unchanged. So the option is a request,
-  not a guarantee; it never makes a call fail.
+  not a guarantee.
 
-  A model that answers 400 or 422 to the field is asked again at once with
-  its next option, or without one, and freelm remembers that for the life
-  of the client. That refusal is not counted against the key or the model
-  and is not one of the two rejections that end a call. It costs one extra
-  request the first time such a model is used.
+  It is built not to cost a call. A model that answers 400 or 422 to the
+  field is asked again at once: with its next option when the answer talks
+  about reasoning or thinking, otherwise exactly as the caller wrote the
+  request. That holds for an error object delivered with HTTP 200 and for
+  an error that is the first frame of a stream. So a provider's objection to
+  the field does not fail the call. A refusal is not counted against
+  the key or the model and is not one of the two rejections that end a
+  call. It costs one or two extra requests the first time such a model is
+  used; once the model has answered without the field, freelm stops sending
+  it that field until the process ends or `reset_keys()` is called. Nothing
+  is remembered for the router ids (`openrouter/free`, `kilo-auto/free`),
+  which reach a different model each time, or from a request that fails
+  either way, so one caller's bad request cannot switch the option off for
+  the others. The cost of that caution: a request the provider rejects for
+  its own reasons is sent up to two more times before the error is reported.
 
   A call that steers reasoning itself (`reasoning_effort`, `thinking`, a
   `reasoning` object or `include_reasoning`) is sent as written, and the

@@ -154,16 +154,24 @@ def _repair_chunk(chunk: Dict[str, Any]) -> None:
                 d["content"] = str(v)
 
 
-def _body(p: Any, req: Any, model: str, stream: bool = False) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """The request body for one attempt, and the thinking-off fields it carries
-    ({} when the caller did not ask, or the provider knows none for ``model``)."""
+def _body(p: Any, req: Any, model: str, off: Dict[str, Any], stream: bool = False) -> Dict[str, Any]:
+    """The request body for one send of an attempt; ``off`` is the thinking-off
+    fields it carries ({} = none)."""
     body = req.payload(model)
-    off = p.off_fields(model) if req.reasoning_off else {}
     for k, v in off.items():
-        body.setdefault(k, v)
+        if body.get(k) is None:  # a field the caller passed as None is not theirs to keep
+            body[k] = v
     if stream:
         body["stream"] = True
-    return p.adapt_payload(body), off
+    return p.adapt_payload(body)
+
+
+def _no_resend(cand: Candidate, deadline: Optional[float]) -> bool:
+    """May this attempt not be sent again? (The call is over, or out of time.)"""
+    return cand.dropped or (deadline is not None and time.monotonic() >= deadline)
+
+
+_NO_TIME = "timeout: no time left to ask again"
 
 
 def _has_output(chunk: Dict[str, Any]) -> bool:
@@ -426,6 +434,7 @@ class _BaseClient:
         they still produce is released when it lands."""
         now = time.monotonic()
         for fut, (cand, t0) in list(running.items()):
+            cand.dropped = True
             if winner_t0 is not None and t0 < winner_t0:
                 engine.apply_slow(cand, (now - t0) * 1000.0, now)
             if isinstance(fut, asyncio.Future):
@@ -471,6 +480,7 @@ class _BaseClient:
 
         for p in self.providers:
             p._model_until.clear()
+            p._off_refused.clear()
             for k in p.keys:
                 k.model_until.clear()
                 k.disabled = False
@@ -628,7 +638,7 @@ class FreeLLM(_BaseClient):
         req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, opened, attempts = self._race(
-            req, deadline, lambda c: self._open(c, req, raw), stream=True, cleanup=lambda o: o[0].close()
+            req, deadline, lambda c: self._open(c, req, raw, deadline), stream=True, cleanup=lambda o: o[0].close()
         )
         gen, items, done, first_ms = opened
         try:
@@ -648,13 +658,14 @@ class FreeLLM(_BaseClient):
             gen.close()
         self._record_success(cand, first_ms, attempts)
 
-    def _open(self, cand: Candidate, req: Any, raw: bool) -> Tuple[Any, List[Any], bool, float]:
+    def _open(self, cand: Candidate, req: Any, raw: bool,
+              deadline: Optional[float] = None) -> Tuple[Any, List[Any], bool, float]:
         """Start a stream and read up to its first emittable item. Returns
         ``(gen, items, done, first_ms)``: ``items`` go out first (raw mode: the
         held-back role-only preamble plus the first output chunk); ``done``
         means the stream ended without output (an empty completion)."""
         t0 = time.monotonic()
-        gen = self._stream_do(cand, req)
+        gen = self._stream_do(cand, req, deadline)
         pending: List[Any] = []
         try:
             for chunk in gen:
@@ -662,10 +673,10 @@ class FreeLLM(_BaseClient):
                     if not _has_output(chunk):
                         pending.append(chunk)
                         continue
-                    return gen, pending + [chunk], False, (time.monotonic() - t0) * 1000.0
+                    return gen, pending + [chunk], False, (time.monotonic() - (cand.sent_at or t0)) * 1000.0
                 text = _chunk_text(chunk)
                 if text:
-                    return gen, [text], False, (time.monotonic() - t0) * 1000.0
+                    return gen, [text], False, (time.monotonic() - (cand.sent_at or t0)) * 1000.0
                 if _has_output(chunk):
                     cand.alive_at = time.monotonic()  # reasoning before the answer: alive
         except BaseException:
@@ -673,20 +684,23 @@ class FreeLLM(_BaseClient):
             raise
         return gen, pending, True, 0.0
 
-    def _stream_do(self, cand: Candidate, req) -> Iterator[Dict[str, Any]]:
+    def _stream_do(self, cand: Candidate, req, deadline: Optional[float] = None) -> Iterator[Dict[str, Any]]:
         p = cand.provider
+        off = engine.OffSwitch(p, req, cand.model)
         try:
             while True:
-                body, off = _body(p, req, cand.model, stream=True)
+                body = _body(p, req, cand.model, off.fields, stream=True)
+                cand.sent_at = time.monotonic()
                 with self._client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
                     if r.status_code != 200:
                         r.read()
-                        if off and engine.switch_refused(r.status_code, r.text):
-                            p.off_refused(cand.model, off)
+                        if off.again(r.status_code, r.text):
+                            if _no_resend(cand, deadline):
+                                raise Transient(p.name, 0, _NO_TIME)
                             continue  # same attempt, next thinking-off option (or none)
                         raise _classify(p, r.status_code, dict(r.headers), r.text)
                     sse = _SSE()
-                    output = False
+                    output = sent = resend = False
                     for line in _iter_lines(r.iter_text()):
                         obj = sse.feed(line)
                         if sse.done:
@@ -694,10 +708,22 @@ class FreeLLM(_BaseClient):
                         if obj is None:
                             continue
                         if obj.get("error"):
-                            raise _error_frame(p, obj["error"])
+                            exc = _error_frame(p, obj["error"])
+                            # a refusal delivered as the stream's first frame: send again
+                            if sent or not off.again(exc.status, json.dumps(obj["error"])):
+                                raise exc
+                            if _no_resend(cand, deadline):
+                                raise Transient(p.name, 0, _NO_TIME)
+                            resend = True
+                            break
                         _repair_chunk(obj)
-                        output = output or _has_output(obj)
+                        if not output and _has_output(obj):
+                            output = True
+                            off.answered()
+                        sent = True
                         yield obj
+                    if resend:
+                        continue
                     if not sse.done and not output:
                         # an empty or cut-off 200 before any output: fail over
                         raise Transient(p.name, 200, "stream ended before any output")
@@ -709,8 +735,9 @@ class FreeLLM(_BaseClient):
 
     def _do(self, cand: Candidate, req, deadline: Optional[float] = None) -> ChatResponse:
         p = cand.provider
+        off = engine.OffSwitch(p, req, cand.model)
         while True:
-            body, off = _body(p, req, cand.model)
+            body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
             try:
                 r = self._client.post(
@@ -722,11 +749,19 @@ class FreeLLM(_BaseClient):
                 raise Transient(p.name, 0, f"transport: {e}")
             dt = (time.monotonic() - t0) * 1000.0
             if r.status_code == 200:
-                return _parse_ok(p, r, dt)
-            if off and engine.switch_refused(r.status_code, r.text):
-                p.off_refused(cand.model, off)
-                continue  # same attempt, next thinking-off option (or none)
-            raise _classify(p, r.status_code, dict(r.headers), r.text)
+                try:
+                    resp = _parse_ok(p, r, dt)
+                except ProviderError as exc:  # an error object delivered with HTTP 200
+                    if not off.again(exc.status, r.text):
+                        raise
+                else:
+                    off.answered()
+                    return resp
+            elif not off.again(r.status_code, r.text):
+                raise _classify(p, r.status_code, dict(r.headers), r.text)
+            # same attempt, next thinking-off option (or none)
+            if _no_resend(cand, deadline):
+                raise Transient(p.name, 0, _NO_TIME)
 
     # -- lifecycle -------------------------------------------------------
     def close(self) -> None:
@@ -877,7 +912,7 @@ class AsyncFreeLLM(_BaseClient):
         req = build_request(messages, model, kw, self.reasoning)
         deadline = time.monotonic() + self.timeout if self.timeout else None
         cand, opened, attempts = await self._race(
-            req, deadline, lambda c: self._aopen(c, req, raw), stream=True, cleanup=lambda o: o[0].aclose()
+            req, deadline, lambda c: self._aopen(c, req, raw, deadline), stream=True, cleanup=lambda o: o[0].aclose()
         )
         gen, items, done, first_ms = opened
         try:
@@ -898,10 +933,11 @@ class AsyncFreeLLM(_BaseClient):
             await gen.aclose()
         self._record_success(cand, first_ms, attempts)
 
-    async def _aopen(self, cand: Candidate, req: Any, raw: bool) -> Tuple[Any, List[Any], bool, float]:
+    async def _aopen(self, cand: Candidate, req: Any, raw: bool,
+                     deadline: Optional[float] = None) -> Tuple[Any, List[Any], bool, float]:
         """Async twin of :meth:`FreeLLM._open`."""
         t0 = time.monotonic()
-        gen = self._astream_do(cand, req)
+        gen = self._astream_do(cand, req, deadline)
         pending: List[Any] = []
         try:
             async for chunk in gen:
@@ -909,10 +945,10 @@ class AsyncFreeLLM(_BaseClient):
                     if not _has_output(chunk):
                         pending.append(chunk)
                         continue
-                    return gen, pending + [chunk], False, (time.monotonic() - t0) * 1000.0
+                    return gen, pending + [chunk], False, (time.monotonic() - (cand.sent_at or t0)) * 1000.0
                 text = _chunk_text(chunk)
                 if text:
-                    return gen, [text], False, (time.monotonic() - t0) * 1000.0
+                    return gen, [text], False, (time.monotonic() - (cand.sent_at or t0)) * 1000.0
                 if _has_output(chunk):
                     cand.alive_at = time.monotonic()  # reasoning before the answer: alive
         except BaseException:
@@ -920,21 +956,25 @@ class AsyncFreeLLM(_BaseClient):
             raise
         return gen, pending, True, 0.0
 
-    async def _astream_do(self, cand: Candidate, req) -> AsyncIterator[Dict[str, Any]]:
+    async def _astream_do(self, cand: Candidate, req,
+                          deadline: Optional[float] = None) -> AsyncIterator[Dict[str, Any]]:
         p = cand.provider
         client = self._ensure_client()
+        off = engine.OffSwitch(p, req, cand.model)
         try:
             while True:
-                body, off = _body(p, req, cand.model, stream=True)
+                body = _body(p, req, cand.model, off.fields, stream=True)
+                cand.sent_at = time.monotonic()
                 async with client.stream("POST", p.url, headers=p.headers(cand.key.key), json=body) as r:
                     if r.status_code != 200:
                         await r.aread()
-                        if off and engine.switch_refused(r.status_code, r.text):
-                            p.off_refused(cand.model, off)
+                        if off.again(r.status_code, r.text):
+                            if _no_resend(cand, deadline):
+                                raise Transient(p.name, 0, _NO_TIME)
                             continue  # same attempt, next thinking-off option (or none)
                         raise _classify(p, r.status_code, dict(r.headers), r.text)
                     sse = _SSE()
-                    output = False
+                    output = sent = resend = False
                     async for line in _aiter_lines(r.aiter_text()):
                         obj = sse.feed(line)
                         if sse.done:
@@ -942,10 +982,22 @@ class AsyncFreeLLM(_BaseClient):
                         if obj is None:
                             continue
                         if obj.get("error"):
-                            raise _error_frame(p, obj["error"])
+                            exc = _error_frame(p, obj["error"])
+                            # a refusal delivered as the stream's first frame: send again
+                            if sent or not off.again(exc.status, json.dumps(obj["error"])):
+                                raise exc
+                            if _no_resend(cand, deadline):
+                                raise Transient(p.name, 0, _NO_TIME)
+                            resend = True
+                            break
                         _repair_chunk(obj)
-                        output = output or _has_output(obj)
+                        if not output and _has_output(obj):
+                            output = True
+                            off.answered()
+                        sent = True
                         yield obj
+                    if resend:
+                        continue
                     if not sse.done and not output:
                         raise Transient(p.name, 200, "stream ended before any output")
                     return
@@ -957,8 +1009,9 @@ class AsyncFreeLLM(_BaseClient):
     async def _ado(self, cand: Candidate, req, deadline: Optional[float] = None) -> ChatResponse:
         p = cand.provider
         client = self._ensure_client()
+        off = engine.OffSwitch(p, req, cand.model)
         while True:
-            body, off = _body(p, req, cand.model)
+            body = _body(p, req, cand.model, off.fields)
             t0 = time.monotonic()
             try:
                 r = await client.post(
@@ -970,11 +1023,19 @@ class AsyncFreeLLM(_BaseClient):
                 raise Transient(p.name, 0, f"transport: {e}")
             dt = (time.monotonic() - t0) * 1000.0
             if r.status_code == 200:
-                return _parse_ok(p, r, dt)
-            if off and engine.switch_refused(r.status_code, r.text):
-                p.off_refused(cand.model, off)
-                continue  # same attempt, next thinking-off option (or none)
-            raise _classify(p, r.status_code, dict(r.headers), r.text)
+                try:
+                    resp = _parse_ok(p, r, dt)
+                except ProviderError as exc:  # an error object delivered with HTTP 200
+                    if not off.again(exc.status, r.text):
+                        raise
+                else:
+                    off.answered()
+                    return resp
+            elif not off.again(r.status_code, r.text):
+                raise _classify(p, r.status_code, dict(r.headers), r.text)
+            # same attempt, next thinking-off option (or none)
+            if _no_resend(cand, deadline):
+                raise Transient(p.name, 0, _NO_TIME)
 
     async def aclose(self) -> None:
         self._save_state()

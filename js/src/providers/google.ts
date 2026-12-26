@@ -98,7 +98,8 @@ export class GoogleAIStudio extends Provider {
    * answering that day, with or without the field. The lite models do not
    * think: left alone. */
   reasoningOff(modelId: string): Record<string, any>[] {
-    if (modelId.startsWith("gemini") && !modelId.includes("lite")) return [{ reasoning_effort: "none" }, { reasoning_effort: "low" }];
+    // `includes`: also `models/gemini-...`
+    if (modelId.includes("gemini") && !modelId.includes("lite")) return [{ reasoning_effort: "none" }, { reasoning_effort: "low" }];
     return [];
   }
 }

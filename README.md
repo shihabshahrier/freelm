@@ -316,14 +316,17 @@ Bias selection with `prefer=["gemini-3.6-flash", "gpt-oss"]` (exact id or substr
 > Most free models of OpenRouter and Requesty think (checked December 2026).
 
 **Turn thinking off** with `reasoning=False`: `llm.text("...", reasoning=False)` for one call,
-`FreeLLM.from_env(reasoning=False)` for every call (a call can still pass `reasoning=True`), `"reasoning": false` in
-a request to the gateway, or `freelm serve --no-reasoning` (`FREELM_REASONING=off`). Each provider has its own field
+`FreeLLM.from_env(reasoning=False)` for every call (a call can still pass `reasoning=True`),
+`freelm serve --no-reasoning` (`FREELM_REASONING=off`) for everything the gateway serves, or `"reasoning": false` in
+the body of one `/v1/chat/completions` request. Each provider has its own field
 for it and freelm sends the right one, so the option survives a failover: `reasoning.enabled` for OpenRouter and
 Kilo, `reasoning_effort` for Requesty, NVIDIA NIM, Cohere and Gemini, `thinking` for Z.ai. On a one-number answer
 (December 2026) Z.ai glm-4.5-flash went from 21 seconds and 540 output tokens to 1 second and 3 tokens. It is a
 request, not a guarantee: a model that cannot stop (Groq gpt-oss, some Gemini and OpenRouter models) gets the lowest
 effort it accepts, and where no switch is known (Cerebras, OVHcloud, Cloudflare, custom endpoints) the request goes
-out unchanged. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object itself is sent as written.
+out unchanged. A model that rejects the field is asked again without it in the same attempt, so its objection to
+the field does not fail the call. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object
+itself is sent as written.
 
 ## Configuration
 
