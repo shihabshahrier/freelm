@@ -460,6 +460,34 @@ def test_a_providers_own_field_never_replaces_the_callers_value():
 
 
 @respx.mock
+def test_a_field_the_caller_set_is_not_ours_to_be_refused():
+    class Template(Provider):
+        def reasoning_off(self, model_id):
+            return [{"chat_template_kwargs": {"enable_thinking": False}}]
+
+    route = respx.post(URL).mock(side_effect=[
+        httpx.Response(400, json={"error": {"message": "messages: field required"}}), httpx.Response(200, json=ok_payload("ok"))])
+    p = prov(Template)
+    with pytest.raises(BadRequest):
+        FreeLLM([p], hedge=False, max_attempts=1, reasoning=False).text("hi", chat_template_kwargs={"foo": 1})
+    # our field was never in the body: nothing to take out and send again, nothing to learn
+    assert route.call_count == 1 and sent(route)["chat_template_kwargs"] == {"foo": 1}
+    assert p._off_refused == {}
+    sw = engine.OffSwitch(p, build_request("hi", "m", {"chat_template_kwargs": None}, False), "m")
+    assert sw.fields == {"chat_template_kwargs": {"enable_thinking": False}}  # a None is not a value
+
+
+@respx.mock
+@pytest.mark.parametrize("switch", [{}, {"reasoning": False}])
+@pytest.mark.parametrize("code", ["\u00b2", "\uff14\uff12\uff19", "9" * 5000])
+def test_an_odd_code_inside_200_is_an_error_like_any_other(code, switch):
+    respx.post(URL).mock(return_value=httpx.Response(200, json={"error": {"code": code, "message": "x"}}))
+    respx.post("https://b.test/v1/chat/completions").mock(return_value=httpx.Response(200, json=ok_payload("from b")))
+    llm = FreeLLM([prov(), prov(name="b")], hedge=False, strategy="priority")
+    assert llm.text("hi", **switch) == "from b"  # the next provider answers: no ValueError out of int()
+
+
+@respx.mock
 def test_a_hedge_that_lost_is_not_sent_again():
     to_a = []  # counted as each request arrives (a route counts a call only once it is answered)
 
@@ -510,6 +538,49 @@ def test_a_stream_sent_again_is_timed_from_the_send_that_answered():
     llm = FreeLLM([prov()], hedge=False, on_event=lambda e: e.kind == "success" and took.append(e.latency_ms))
     assert "".join(llm.stream("hi", reasoning=False)) == "hi"
     assert len(took) == 1 and took[0] < 250  # the refused send is not the model's speed
+
+
+@respx.mock
+def test_an_async_stream_sent_again_is_timed_from_the_send_that_answered():
+    async def slow_refusal(request):
+        await asyncio.sleep(0.3)
+        return MANDATORY
+
+    respx.post(URL).mock(side_effect=[slow_refusal, httpx.Response(200, text=SSE_OK)])
+    took = []
+
+    async def main():
+        async with AsyncFreeLLM([prov()], hedge=False,
+                                on_event=lambda e: e.kind == "success" and took.append(e.latency_ms)) as llm:
+            return "".join([t async for t in llm.astream("hi", reasoning=False)])
+
+    assert asyncio.run(main()) == "hi"
+    assert len(took) == 1 and took[0] < 250
+
+
+@respx.mock
+def test_a_hedge_that_lost_is_timed_from_its_first_send():
+    to_a = []
+
+    def a_side(request):
+        to_a.append(1)
+        if len(to_a) == 1:
+            time.sleep(0.2)
+            return MANDATORY
+        time.sleep(0.6)  # sent again, and still waiting when b wins
+        return httpx.Response(200, text=SSE_OK)
+
+    def b_side(request):
+        time.sleep(0.3)
+        return httpx.Response(200, text=SSE_OK)
+
+    respx.post("https://a.test/v1/chat/completions").mock(side_effect=a_side)
+    respx.post("https://b.test/v1/chat/completions").mock(side_effect=b_side)
+    a, b = prov(name="a"), prov(name="b")
+    assert "".join(FreeLLM([a, b], hedge=0.05, strategy="priority").stream("hi", reasoning=False)) == "hi"
+    # about 350 ms since a was first sent; 150 since its second send, which is not how slow it was
+    assert len(to_a) == 2 and a.keys[0].ewma_latency > 300
+    time.sleep(0.8)  # a's late answer lands before the mock goes away
 
 
 @respx.mock

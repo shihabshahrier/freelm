@@ -66,7 +66,8 @@ All notable changes to `freelm` are documented here. Format follows
   handled like any other error from that provider. A refusal that arrives
   after the call's deadline is not asked again and counts as a timeout. In
   Python with `hedge=False`, a stream sent again shortly before the
-  deadline can run past it by up to one timeout.
+  deadline is not cut off at the deadline: it gets a read timeout of its
+  own.
 
   A call that steers reasoning itself (`reasoning_effort`, `thinking`, a
   `reasoning` object or `include_reasoning`) is sent as written, and the

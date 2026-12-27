@@ -44,8 +44,8 @@ function attemptBody(p: Provider, req: ChatRequest, model: string, off: Record<s
     // so any that is here is null or undefined: it says nothing, and must not
     // go upstream as null next to ours
     for (const k of REASONING_PARAMS) if (k in body && body[k] == null) delete body[k];
-    // a provider's own field (not one of the four): the caller's value stays
-    for (const [k, v] of Object.entries(off)) if (body[k] == null) body[k] = v;
+    // never over a caller's value: OffSwitch drops an option naming a field the caller set
+    Object.assign(body, off);
   }
   if (stream) body.stream = true;
   return p.adaptPayload(body);
@@ -203,14 +203,16 @@ function errorFrame(p: Provider, err: any): ProviderError {
 }
 
 /** An error object delivered with HTTP 200 (a body, or a frame of a stream): is
- * it a refusal of the thinking-off fields? Its numeric `code` is its status,
- * as in `errorFrame`. Many carry none that can be used (absent, "400",
- * "invalid_request_error"); then the words alone decide. */
+ * it a refusal of the thinking-off fields? A `code` that is an HTTP status, as a
+ * number or as its three digits in a string, is read as that status. Many carry
+ * none (absent, "invalid_request_error", a vendor's own number); then the words
+ * alone decide. This only settles whether to send again: `errorFrame` names the
+ * error, and reads a number only. */
 function refusedIn200(off: engine.OffSwitch, err: any): boolean {
-  if (!err) return false;
+  if (!err || !Object.keys(off.fields).length) return false;
   let code = typeof err === "object" ? err.code : null;
   // "429" is a status: read as "no code", its words could pass for a refusal
-  if (typeof code === "string" && /^[0-9]+$/.test(code)) code = Number(code);
+  if (typeof code === "string" && /^[0-9]{3}$/.test(code)) code = Number(code);
   const coded = typeof code === "number" && code >= 400 && code < 600;
   return off.again(coded ? code : 0, typeof err === "string" ? err : JSON.stringify(err), coded);
 }

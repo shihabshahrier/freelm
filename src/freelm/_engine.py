@@ -115,7 +115,13 @@ class OffSwitch:
     def __init__(self, provider: Any, req: Any, model: str) -> None:
         self.provider = provider
         self.model = model
-        self.options: List[Dict[str, Any]] = provider.off_options(model) if req.reasoning_off else []
+        options: List[Dict[str, Any]] = provider.off_options(model) if req.reasoning_off else []
+        if options:
+            # an option naming a field the caller set is never sent (the caller's
+            # value stays), so it can be neither refused nor learned from
+            written = req.payload(model)
+            options = [o for o in options if all(written.get(k) is None for k in o)]
+        self.options = options
         self.step = 0
         self.refused: List[Dict[str, Any]] = []
 

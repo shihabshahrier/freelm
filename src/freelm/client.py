@@ -165,9 +165,8 @@ def _body(p: Any, req: Any, model: str, off: Dict[str, Any], stream: bool = Fals
         for k in REASONING_PARAMS:
             if k in body and body[k] is None:
                 del body[k]
-        for k, v in off.items():
-            if body.get(k) is None:  # a provider's own field (not one of the four): the caller's value stays
-                body[k] = v
+        # never over a caller's value: OffSwitch drops an option naming a field the caller set
+        body.update(off)
     if stream:
         body["stream"] = True
     return p.adapt_payload(body)
@@ -191,13 +190,16 @@ def _error_in(r: httpx.Response) -> Any:
 
 def _refused_in_200(off: Any, err: Any) -> bool:
     """An error object delivered with HTTP 200 (a body, or a frame of a
-    stream): is it a refusal of the thinking-off fields? Its numeric ``code``
-    is its status, as in ``_error_frame``. Many carry none that can be used
-    (absent, "400", "invalid_request_error"); then the words alone decide."""
-    if not err:
+    stream): is it a refusal of the thinking-off fields? A ``code`` that is an
+    HTTP status, as a number or as its three digits in a string, is read as
+    that status. Many carry none (absent, "invalid_request_error", a vendor's
+    own number); then the words alone decide. This only settles whether to
+    send again: ``_error_frame`` names the error, and reads a number only."""
+    if not err or not off.fields:
         return False
     code = err.get("code") if isinstance(err, dict) else None
-    if isinstance(code, str) and code.isdigit():
+    # three ASCII digits and nothing else: str.isdigit() also accepts what int() refuses
+    if isinstance(code, str) and len(code) == 3 and code.isascii() and code.isdigit():
         code = int(code)  # "429" is a status: read as "no code", its words could pass for a refusal
     coded = isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 600
     return off.again(code if coded else 0, err if isinstance(err, str) else json.dumps(err), coded=coded)

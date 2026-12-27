@@ -217,15 +217,18 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   what was measured): do not add one from documentation. One attempt owns an
   `engine.OffSwitch`: `_body`/`attemptBody` merges its current `fields` into
   the body, and a 400/422 to a body that carried them does not end the
-  attempt (one exception below). `again()` moves to the next option when
+  attempt (exceptions below). `again()` moves to the next option when
   the answer mentions reasoning or thinking, else straight to the request
   as written,
   and the SAME attempt is sent again before `classify` sees the response (a
   "not supported" body would bench the model for an hour, and a 400 counts
   toward `REJECTIONS_TO_RAISE`). Same for an error object inside a 200 and
   for an error as a stream's first frame; such an object often has no
-  usable numeric `code`, and then its words alone decide
-  (`_refused_in_200`/`refusedIn200`). A body with `failed_generation` or a
+  HTTP status in `code` (a number, or its three digits as a string), and
+  then its words alone decide (`_refused_in_200`/`refusedIn200`; the error
+  itself is still named by `_error_frame`/`errorFrame`, which reads a
+  number only). An option naming a field the caller set is dropped when
+  the attempt starts: it is never sent, so it cannot be refused. A body with `failed_generation` or a
   tool-generation hint is the MODEL's failure (Groq quotes what the model
   wrote, and models write "thinking"): never a refusal. NOTHING is saved on
   a refusal alone: the words also appear in unrelated errors (a tool named

@@ -396,6 +396,31 @@ it("a provider's own field never replaces the caller's value", async () => {
   expect(calls[1].body.chat_template_kwargs).toEqual({ foo: 1 });
 });
 
+it("a field the caller set is not ours to be refused", async () => {
+  class Template extends Provider {
+    reasoningOff(_modelId: string): Record<string, any>[] {
+      return [{ chat_template_kwargs: { enable_thinking: false } }];
+    }
+  }
+  const calls = answers(() => new Response(JSON.stringify({ error: { message: "messages: field required" } }), { status: 400 }), () => ok());
+  const p = new Template("k", opts("sw"));
+  const llm = new FreeLLM([p], { hedge: false, maxAttempts: 1, reasoning: false });
+  await expect(llm.text("hi", { chat_template_kwargs: { foo: 1 } } as any)).rejects.toBeInstanceOf(BadRequest);
+  // our field was never in the body: nothing to take out and send again, nothing to learn
+  expect(calls.length).toBe(1);
+  expect(calls[0].body.chat_template_kwargs).toEqual({ foo: 1 });
+  expect(p._offRefused.size).toBe(0);
+  const sw = new engine.OffSwitch(p, buildRequest("hi", "m", { chat_template_kwargs: null }, false), "m");
+  expect(sw.fields).toEqual({ chat_template_kwargs: { enable_thinking: false } }); // a null is not a value
+});
+
+it.each(["\u00b2", "\uff14\uff12\uff19", "9".repeat(5000)])("an odd code inside 200 is an error like any other: %#", async (code) => {
+  mockFetch((url) => (url.includes("b.test") ? ok("from b") : new Response(JSON.stringify({ error: { code, message: "x" } }), { status: 200 })));
+  for (const o of [{}, { reasoning: false }]) {
+    expect(await new FreeLLM([prov(), prov("b")], { hedge: false, strategy: "priority" }).text("hi", o)).toBe("from b");
+  }
+});
+
 it("the clock restarts only when a stream is really sent again", async () => {
   const calls = answers(() => sse(SSE_OK), MANDATORY, () => sse(SSE_OK));
   const p = prov();
@@ -546,6 +571,26 @@ it("a second send ends with the call: its deadline, the caller's abort, a hedge 
   await new Promise((r) => setTimeout(r, 30));
   expect(toA).toBe(2); // the loser was stopped, not sent a third time
   expect(a._offRefused.size).toBe(0);
+});
+
+it("a hedge that lost is timed from its first send", async () => {
+  const a = prov("a");
+  const b = prov("b");
+  let toA = 0;
+  mockFetch(async (url, _b, init) => {
+    if (url.includes("b.test")) {
+      await new Promise((r) => setTimeout(r, 300));
+      return sse(SSE_OK);
+    }
+    if (toA++ > 0) return hangs(init); // sent again, and still waiting when b wins
+    await new Promise((r) => setTimeout(r, 200));
+    return MANDATORY();
+  });
+  const llm = new FreeLLM([a, b], { hedge: 0.05, strategy: "priority" });
+  expect((await collect(llm.stream("hi", { reasoning: false }))).join("")).toBe("hi");
+  expect(toA).toBe(2);
+  // about 350 ms since a was first sent; 150 since its second send, which is not how slow it was
+  expect(a.keys[0].ewmaLatency).toBeGreaterThan(300);
 });
 
 it("a 400 about reasoning without the switch is not retried", async () => {

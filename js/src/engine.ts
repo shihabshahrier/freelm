@@ -62,10 +62,14 @@ export class OffSwitch {
 
   constructor(
     private provider: any,
-    req: { reasoningOff?: boolean },
+    req: { reasoningOff?: boolean; params?: Record<string, any> },
     private model: string,
   ) {
-    this.options = req.reasoningOff ? provider.offOptions(model) : [];
+    const options: Record<string, any>[] = req.reasoningOff ? provider.offOptions(model) : [];
+    // an option naming a field the caller set is never sent (the caller's value
+    // stays), so it can be neither refused nor learned from
+    const written = req.params ?? {};
+    this.options = options.filter((o) => Object.keys(o).every((k) => written[k] == null));
   }
 
   get fields(): Record<string, any> {
