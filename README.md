@@ -313,7 +313,20 @@ Bias selection with `prefer=["gemini-3.6-flash", "gpt-oss"]` (exact id or substr
 > they answer, so a small `max_tokens` can run out and return empty text. Give them 1,024 tokens or more, or leave
 > `max_tokens` unset. With a smaller cap, a new client using `auto` (or one idle for ten minutes) normally starts
 > with a provider whose first model does not think; once providers have been measured, the fastest leads as always.
-> The free models of OpenRouter and Requesty all think (checked December 2026).
+> Most free models of OpenRouter and Requesty think (checked December 2026).
+
+**Turn thinking off** with `reasoning=False`: `llm.text("...", reasoning=False)` for one call,
+`FreeLLM.from_env(reasoning=False)` for every call (a call can still pass `reasoning=True`),
+`freelm serve --no-reasoning` (`FREELM_REASONING=off`) for everything the gateway serves, or `"reasoning": false` in
+the body of one `/v1/chat/completions` request. Each provider has its own field
+for it and freelm sends the right one, so the option survives a failover: `reasoning.enabled` for OpenRouter and
+Kilo, `reasoning_effort` for Requesty, NVIDIA NIM, Cohere and Gemini, `thinking` for Z.ai. On a one-number answer
+(December 2026) Z.ai glm-4.5-flash went from 21 seconds and 540 output tokens to 1 second and 3 tokens. It is a
+request, not a guarantee: a model that cannot stop (Groq gpt-oss, some Gemini and OpenRouter models) gets the lowest
+effort it accepts, and where no switch is known (Cerebras, OVHcloud, Cloudflare, custom endpoints) the request goes
+out unchanged. A model that rejects the field is asked again without it in the same attempt, so its objection to
+the field normally does not fail the call. A call that sets `reasoning_effort`, `thinking` or a `reasoning` object
+itself is sent as written.
 
 ## Configuration
 
@@ -325,6 +338,7 @@ Bias selection with `prefer=["gemini-3.6-flash", "gpt-oss"]` (exact id or substr
 | `timeout` | `60` | seconds; also the overall deadline for one call |
 | `wait` / `max_wait` | `False` / `20` | sleep until a key frees up instead of failing |
 | `on_event` | — | callback for `attempt` / `hedge` / `success` / `error` / `wait` / `discovery` events (keys masked) |
+| `reasoning` | unset | `False` = ask models not to think, where the provider has a switch for it (see [Choosing models](#choosing-models)) |
 | `persist` | `False` (`FREELM_PERSIST=1`) | keep quota/cooldown/disabled-key state across restarts (`~/.cache/freelm/state.json`, 0600, key hashes only) |
 
 Provider options: `tier`, `priority`, `prefer`, `models`, `rpm`/`rpd`, `discover`, `free_only` (OpenRouter defaults
@@ -336,7 +350,7 @@ to `True`: paid ids raise `ConfigError` instead of billing you), `cache_ttl`. `l
 ```bash
 freelm chat "explain failover in one line" --model chat:fast --stream
 freelm doctor [--json]          # live-check every key, with fixes
-freelm serve [--port 4000] [--api-key KEY] [--cors]
+freelm serve [--port 4000] [--api-key KEY] [--cors] [--no-reasoning]
 freelm claude [--model MODEL] [--log FILE] [--pass-keys] [claude arguments...]   # Claude Code on free models
 freelm codex [--model MODEL] [--log FILE] [--pass-keys] [codex arguments...]     # the Codex CLI on free models
 freelm models --provider groq   # live model list

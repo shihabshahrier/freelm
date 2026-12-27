@@ -207,6 +207,54 @@ first (which keys work today), then `examples/e2e_smoke.py` /
   `transient_scope` (who a 429/5xx throttles) and `adapt_payload` (last look at
   the request body — Cloudflare adds `max_tokens`, since many Workers AI models
   stop at 256 tokens by default).
+- **Thinking off** (`reasoning=False` / `reasoning: false`, client option or
+  per call). `build_request`/`buildRequest` turns the boolean into
+  `ChatRequest.reasoning_off`/`reasoningOff`; a boolean is never sent
+  upstream, and a call that carries its own reasoning field (not None) keeps
+  the switch off (a field passed as None/null is overwritten). Each
+  provider's `reasoning_off(model)` lists its options best first, and ONLY
+  ones seen working against the live API (the comment carries the date and
+  what was measured): do not add one from documentation. One attempt owns an
+  `engine.OffSwitch`: `_body`/`attemptBody` merges its current `fields` into
+  the body, and a 400/422 to a body that carried them does not end the
+  attempt (exceptions below). `again()` moves to the next option when
+  the answer mentions reasoning or thinking, else straight to the request
+  as written,
+  and the SAME attempt is sent again before `classify` sees the response (a
+  "not supported" body would bench the model for an hour, and a 400 counts
+  toward `REJECTIONS_TO_RAISE`). Same for an error object inside a 200 and
+  for an error as a stream's first frame; such an object often has no
+  HTTP status in `code` (a number, or its three digits as a string), and
+  then its words alone decide (`_refused_in_200`/`refusedIn200`; the error
+  itself is still named by `_error_frame`/`errorFrame`, which reads a
+  number only). An option naming a field the caller set is dropped when
+  the attempt starts: it is never sent, so it cannot be refused. A body with `failed_generation` or a
+  tool-generation hint is the MODEL's failure (Groq quotes what the model
+  wrote, and models write "thinking"): never a refusal. NOTHING is saved on
+  a refusal alone: the words also appear in unrelated errors (a tool named
+  `save_reasoning`, a model id), and a saved guess would switch the option
+  off for every caller of a shared gateway. `answered()` saves the refused
+  options (`Provider.off_learned`) only after a later send of the same
+  attempt got an answer, known words or not, and never for
+  `ROUTER_IDS`/`routerIds`. The memory is per provider instance, lasts
+  `OFF_MEMORY`/`offMemory` (one hour: the first 400 may have been chance,
+  or true only together with tools) and is cleared by `reset_keys`. Python
+  checks `Candidate.dropped` and the deadline before a second send (a sync
+  hedge loser cannot be cancelled); Node relies on its abort signals.
+  `Candidate.sent_at`/`sentAt` is set ONLY when a stream is sent a second
+  time and restarts its first-token clock, so a caller without the option
+  keeps every number it had. A hedge loser is still timed from its first
+  send: it never answered, nothing was learned, and the next call pays for
+  the refusal again. `_body`/`attemptBody` fills a field only where the
+  caller left none, so a custom provider's own field cannot replace a
+  caller's value. Known gaps, on purpose: an error frame after any chunk
+  (a role-only one included) and a JSON error body answering a stream with
+  200 are not read as refusals; a refusal that lands after the deadline is
+  a timeout and is charged to the key like one; a Python stream with
+  `hedge=False` sent again just before the deadline still gets a full read
+  timeout. The
+  repeated request is not counted by the key's limiter. Routing never reads
+  the flag: `avoid_reasoning` still looks only at the cap.
 - **`serve`**: zero-dep OpenAI-compatible endpoint. Python: stdlib
   `ThreadingHTTPServer`, every request handed to one `AsyncFreeLLM` on a
   private loop thread (single-loop safety). TS: `node:http` loaded via

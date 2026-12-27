@@ -6,7 +6,7 @@ the catalog's ``mayTrainOnYourPrompts`` flag says which.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .._keys import ANONYMOUS
 from ..registry import ModelSpec
@@ -34,3 +34,10 @@ class Kilo(Provider):
         kw.setdefault("discover_free_only", True)
         kw.setdefault("free_only", True)
         super().__init__(keys or ANONYMOUS, **kw)
+
+    ROUTER_IDS = ("kilo-auto/free", "openrouter/free")
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # OpenRouter's field: it stopped the thinking of both nemotron routes
+        # (2026-12-27). kilo-auto/free takes it and thinks anyway.
+        return [{"reasoning": {"enabled": False}}]

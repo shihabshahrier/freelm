@@ -10,7 +10,7 @@ import { env, unref } from "./runtime.js";
 import { StateStore } from "./state.js";
 import { Candidate, STRATEGIES, Strategy } from "./strategy.js";
 import { abortError, nowS, sleep } from "./time.js";
-import { buildPayload, buildRequest, ChatRequest, ChatResponse, FreeLLMEvent, MessageLike } from "./types.js";
+import { buildPayload, buildRequest, ChatRequest, ChatResponse, FreeLLMEvent, MessageLike, REASONING_PARAMS } from "./types.js";
 import { VERSION } from "./version.js";
 
 const UA = `freelm-js/${VERSION}`;
@@ -29,6 +29,26 @@ export interface FreeLLMOptions {
    * next candidate starts in parallel and the first answer wins. `true`
    * (default) = adaptive delay, a number = fixed seconds, `false` = sequential. */
   hedge?: boolean | number;
+  /** `false`: every call asks its model not to think, where the provider has a
+   * switch for it, unless the call says otherwise (`reasoning: true`, or its
+   * own reasoning fields). Default: models think as they like. */
+  reasoning?: boolean | null;
+}
+
+/** The request body for one send of an attempt; `off` is the thinking-off
+ * fields it carries ({} = none). */
+function attemptBody(p: Provider, req: ChatRequest, model: string, off: Record<string, any>, stream: boolean): Record<string, any> {
+  const body = buildPayload(req, model);
+  if (Object.keys(off).length) {
+    // the switch is on only when the caller set no reasoning field to a value,
+    // so any that is here is null or undefined: it says nothing, and must not
+    // go upstream as null next to ours
+    for (const k of REASONING_PARAMS) if (k in body && body[k] == null) delete body[k];
+    // never over a caller's value: OffSwitch drops an option naming a field the caller set
+    Object.assign(body, off);
+  }
+  if (stream) body.stream = true;
+  return p.adaptPayload(body);
 }
 
 /** One in-flight attempt of a call. */
@@ -182,6 +202,21 @@ function errorFrame(p: Provider, err: any): ProviderError {
   return classifyFor(p, status, null, body);
 }
 
+/** An error object delivered with HTTP 200 (a body, or a frame of a stream): is
+ * it a refusal of the thinking-off fields? A `code` that is an HTTP status, as a
+ * number or as its three digits in a string, is read as that status. Many carry
+ * none (absent, "invalid_request_error", a vendor's own number); then the words
+ * alone decide. This only settles whether to send again: `errorFrame` names the
+ * error, and reads a number only. */
+function refusedIn200(off: engine.OffSwitch, err: any): boolean {
+  if (!err || !Object.keys(off.fields).length) return false;
+  let code = typeof err === "object" ? err.code : null;
+  // "429" is a status: read as "no code", its words could pass for a refusal
+  if (typeof code === "string" && /^[0-9]{3}$/.test(code)) code = Number(code);
+  const coded = typeof code === "number" && code >= 400 && code < 600;
+  return off.again(coded ? code : 0, typeof err === "string" ? err : JSON.stringify(err), coded);
+}
+
 function parseOk(p: Provider, text: string, latencyMs: number): ChatResponse {
   const data = loads(text);
   if (data === undefined) throw new Transient(p.name, 200, "invalid JSON in response body");
@@ -214,6 +249,8 @@ export class FreeLLM {
   wait: boolean;
   maxWait: number;
   hedge: boolean | number;
+  /** false: ask models not to think unless the call says otherwise (see FreeLLMOptions). */
+  reasoning: boolean | null;
   private rr = { p: 0 };
   private discovering: Promise<void> | null = null;
   private onEvent?: (e: FreeLLMEvent) => void;
@@ -231,6 +268,10 @@ export class FreeLLM {
     this.wait = opts.wait ?? false;
     this.maxWait = opts.maxWait ?? 20;
     this.hedge = opts.hedge ?? true;
+    this.reasoning = opts.reasoning ?? null;
+    if (this.reasoning !== null && typeof this.reasoning !== "boolean") {
+      throw new ConfigError("reasoning must be false (ask models not to think), true or null");
+    }
     if (typeof this.hedge !== "boolean" && !(typeof this.hedge === "number" && this.hedge >= 0)) {
       throw new ConfigError("hedge must be true (adaptive), a delay in seconds, or false");
     }
@@ -308,6 +349,7 @@ export class FreeLLM {
   resetKeys(): void {
     for (const p of this.providers) {
       p._modelUntil.clear();
+      p._offRefused.clear();
       for (const k of p.keys) {
         k.modelUntil.clear();
         k.disabled = false;
@@ -504,7 +546,7 @@ export class FreeLLM {
     if (stream) throw new ConfigError("chat() returns a whole response; use stream() / streamChunks() to stream");
     throwIfAborted(signal);
     await this.ensureDiscovered();
-    const req = buildRequest(messages, model, params);
+    const req = buildRequest(messages, model, params, this.reasoning);
     const deadline = this.timeout ? nowS() + this.timeout : null;
     const { cand, result, attempts, release } = await this.race(req, deadline, signal, false, (c, s) =>
       this.doRequest(c, req, deadline, s),
@@ -520,8 +562,6 @@ export class FreeLLM {
 
   private async doRequest(cand: Candidate, req: ChatRequest, deadline: number | null, signal?: AbortSignal): Promise<ChatResponse> {
     const p = cand.provider;
-    const body = p.adaptPayload(buildPayload(req, cand.model));
-    const t0 = nowS();
     // one attempt may not outlive the call's overall deadline; the timer spans
     // headers *and* body (fetch doesn't bound body reads on its own)
     const ms = deadline !== null ? Math.max(100, (deadline - nowS()) * 1000) : this.timeout ? this.timeout * 1000 : null;
@@ -529,29 +569,46 @@ export class FreeLLM {
     const unlink = link(signal, ac);
     const timer = ms !== null ? setTimeout(() => ac.abort(), ms) : null;
     unref(timer);
+    const off = new engine.OffSwitch(p, req, cand.model);
     try {
-      let res: Response;
-      try {
-        res = await fetch(p.url, {
-          method: "POST",
-          headers: { ...p.headers(cand.key.key), "User-Agent": UA },
-          body: JSON.stringify(body),
-          signal: ac.signal,
-        });
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+      for (;;) {
+        const body = attemptBody(p, req, cand.model, off.fields, false);
+        const t0 = nowS();
+        let res: Response;
+        try {
+          res = await fetch(p.url, {
+            method: "POST",
+            headers: { ...p.headers(cand.key.key), "User-Agent": UA },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+        }
+        let text: string;
+        try {
+          text = await res.text();
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, res.status === 200 ? 0 : res.status, `read: ${e?.message ?? e}`);
+        }
+        const dt = (nowS() - t0) * 1000;
+        if (res.status === 200) {
+          let resp: ChatResponse;
+          try {
+            resp = parseOk(p, text, dt);
+          } catch (e) {
+            // an error object delivered with HTTP 200
+            if (e instanceof ProviderError && refusedIn200(off, loads(text)?.error)) continue;
+            throw e;
+          }
+          off.answered();
+          return resp;
+        }
+        if (off.again(res.status, text)) continue; // same attempt, next thinking-off option (or none)
+        throw classifyFor(p, res.status, headersObj(res), text);
       }
-      let text: string;
-      try {
-        text = await res.text();
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, res.status === 200 ? 0 : res.status, `read: ${e?.message ?? e}`);
-      }
-      const dt = (nowS() - t0) * 1000;
-      if (res.status === 200) return parseOk(p, text, dt);
-      throw classifyFor(p, res.status, headersObj(res), text);
     } finally {
       if (timer) clearTimeout(timer);
       unlink();
@@ -576,7 +633,7 @@ export class FreeLLM {
     const { model = "auto", signal, stream: _stream, ...params } = opts;
     throwIfAborted(signal);
     await this.ensureDiscovered();
-    const req = buildRequest(messages, model, params);
+    const req = buildRequest(messages, model, params, this.reasoning);
     const deadline = this.timeout ? nowS() + this.timeout : null;
     const { cand, result, attempts, release } = await this.race(
       req,
@@ -627,10 +684,10 @@ export class FreeLLM {
             pending.push(chunk);
             continue;
           }
-          return { gen, items: [...pending, chunk], done: false, firstMs: (nowS() - t0) * 1000 };
+          return { gen, items: [...pending, chunk], done: false, firstMs: (nowS() - (cand.sentAt ?? t0)) * 1000 };
         }
         const t = chunkText(chunk);
-        if (t) return { gen, items: [t], done: false, firstMs: (nowS() - t0) * 1000 };
+        if (t) return { gen, items: [t], done: false, firstMs: (nowS() - (cand.sentAt ?? t0)) * 1000 };
         if (hasOutput(chunk)) cand.aliveAt = nowS(); // reasoning before the answer: alive
       }
     } catch (e) {
@@ -666,77 +723,97 @@ export class FreeLLM {
     }
   }
 
-  private async *streamRequest(cand: Candidate, req: ChatRequest, signal?: AbortSignal): AsyncGenerator<Record<string, any>> {
+  /** Send a stream request; resolves once the answer is a 200. Thinking-off
+   * fields the provider refuses are dropped on the way (see `OffSwitch`). */
+  private async sendStream(cand: Candidate, req: ChatRequest, off: engine.OffSwitch, ac: AbortController, signal?: AbortSignal): Promise<Response> {
     const p = cand.provider;
-    const body = p.adaptPayload({ ...buildPayload(req, cand.model), stream: true });
-    const ac = new AbortController();
-    const unlink = link(signal, ac);
-    let res: Response;
     const headersTimer = this.timeout ? setTimeout(() => ac.abort(), this.timeout * 1000) : null;
     unref(headersTimer);
     try {
-      try {
-        res = await fetch(p.url, {
-          method: "POST",
-          headers: { ...p.headers(cand.key.key), "User-Agent": UA },
-          body: JSON.stringify(body),
-          signal: ac.signal,
-        });
-      } catch (e: any) {
-        if (signal?.aborted) throw abortError(signal);
-        throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
-      }
-      if (res.status !== 200) {
+      for (;;) {
+        const body = attemptBody(p, req, cand.model, off.fields, true);
+        // the latency clock restarts only when the attempt is really sent again
+        if (off.resent) cand.sentAt = nowS();
+        let res: Response;
+        try {
+          res = await fetch(p.url, {
+            method: "POST",
+            headers: { ...p.headers(cand.key.key), "User-Agent": UA },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+        } catch (e: any) {
+          if (signal?.aborted) throw abortError(signal);
+          throw new Transient(p.name, 0, ac.signal.aborted ? "timeout" : `transport: ${e?.message ?? e}`);
+        }
+        if (res.status === 200) return res;
         const text = await res.text().catch(() => "");
+        if (off.again(res.status, text)) continue; // same attempt, next thinking-off option (or none)
         throw classifyFor(p, res.status, headersObj(res), text);
       }
-    } catch (e) {
-      unlink();
-      throw e;
     } finally {
       if (headersTimer) clearTimeout(headersTimer);
     }
-    if (!res.body) {
-      unlink();
-      return;
-    }
+  }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const lines = new LineSplitter();
-    const sse = new SSE();
-    let output = false;
+  private async *streamRequest(cand: Candidate, req: ChatRequest, signal?: AbortSignal): AsyncGenerator<Record<string, any>> {
+    const p = cand.provider;
+    const off = new engine.OffSwitch(p, req, cand.model);
+    const ac = new AbortController();
+    const unlink = link(signal, ac);
     try {
       for (;;) {
-        const r = await this.readChunk(reader, p, signal);
-        const batch = r.done ? [...lines.push(decoder.decode()), ...lines.flush()] : lines.push(decoder.decode(r.value, { stream: true }));
-        for (const line of batch) {
-          const obj = sse.feed(line);
-          if (sse.done) return; // [DONE]: stop even if the server keeps the connection open
-          if (!obj) continue;
-          if (obj.error) throw errorFrame(p, obj.error);
-          repairChunk(obj);
-          output ||= hasOutput(obj);
-          yield obj;
-        }
-        if (r.done) {
-          // an empty or cut-off 200 before any output: fail over
-          if (!output) throw new Transient(p.name, 200, "stream ended before any output");
-          return;
+        const res = await this.sendStream(cand, req, off, ac, signal);
+        if (!res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        const lines = new LineSplitter();
+        const sse = new SSE();
+        let output = false;
+        let sent = false;
+        try {
+          read: for (;;) {
+            const r = await this.readChunk(reader, p, signal);
+            const batch = r.done ? [...lines.push(decoder.decode()), ...lines.flush()] : lines.push(decoder.decode(r.value, { stream: true }));
+            for (const line of batch) {
+              const obj = sse.feed(line);
+              if (sse.done) return; // [DONE]: stop even if the server keeps the connection open
+              if (!obj) continue;
+              if (obj.error) {
+                const exc = errorFrame(p, obj.error);
+                // a refusal delivered as the stream's first frame: send again
+                if (!sent && refusedIn200(off, obj.error)) break read;
+                throw exc;
+              }
+              repairChunk(obj);
+              if (!output && hasOutput(obj)) {
+                output = true;
+                off.answered();
+              }
+              sent = true;
+              yield obj;
+            }
+            if (r.done) {
+              // an empty or cut-off 200 before any output: fail over
+              if (!output) throw new Transient(p.name, 200, "stream ended before any output");
+              return;
+            }
+          }
+        } finally {
+          try {
+            await reader.cancel(); // close the connection if the consumer bailed early
+          } catch {
+            /* ignore */
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            /* ignore */
+          }
         }
       }
     } finally {
       unlink();
-      try {
-        await reader.cancel(); // close the connection if the consumer bailed early
-      } catch {
-        /* ignore */
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        /* ignore */
-      }
     }
   }
 }

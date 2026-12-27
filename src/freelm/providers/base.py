@@ -7,6 +7,8 @@ Providers are pure (no I/O): the engine owns the httpx client and calls
 """
 from __future__ import annotations
 
+import json
+import time
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .._keys import ANONYMOUS, KeyState, new_key_state
@@ -25,6 +27,11 @@ LATENCY_TTL = 600.0
 def _as_text(v: Any) -> Any:
     """Workers AI sometimes sends a numeric token as a JSON number (``"content": 6``)."""
     return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+
+def _option_key(fields: Dict[str, Any]) -> str:
+    return json.dumps(fields, sort_keys=True)
 
 
 class Provider:
@@ -89,6 +96,10 @@ class Provider:
         # model id -> monotonic ts until which it is benched (retired, or
         # throttled upstream); the router skips benched models.
         self._model_until: Dict[str, float] = {}
+        # model id -> {a ``reasoning_off`` option, as JSON: the monotonic time
+        # it may be sent again}. Each one was refused AND the request then
+        # worked without it (see ``off_learned``).
+        self._off_refused: Dict[str, Dict[str, float]] = {}
 
     # -- request shaping -------------------------------------------------
     @property
@@ -113,6 +124,50 @@ class Provider:
         """Last look at the OpenAI-style request body before it is sent, for
         this provider's quirks (default: unchanged)."""
         return body
+
+    # -- thinking off ----------------------------------------------------
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        """Request fields that tell ``model_id`` not to think, best first. A
+        later entry is the fallback for a model that refuses the one before it
+        (usually the lowest effort, for a model that cannot stop). Default:
+        none known, so the request goes out unchanged. Only switches seen
+        working against the live API belong here."""
+        return []
+
+    # Ids that hand the request to a different model each time: what one of
+    # them refuses says nothing about the next, so nothing is remembered.
+    ROUTER_IDS: Sequence[str] = ()
+
+    # How long (seconds) a learned refusal is kept. Not for ever: "refused,
+    # then answered without" can be chance (a 400 that had another cause), or
+    # true of one kind of request only (the field together with tools).
+    OFF_MEMORY: float = 3600.0
+
+    def off_options(self, model_id: str, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """``reasoning_off`` without the options ``model_id`` refused lately."""
+        options = [dict(o) for o in self.reasoning_off(model_id)]
+        refused = self._off_refused.get(model_id)
+        if not refused:
+            return options
+        now = time.monotonic() if now is None else now
+        return [o for o in options if refused.get(_option_key(o), 0.0) <= now]
+
+    def off_fields(self, model_id: str, now: Optional[float] = None) -> Dict[str, Any]:
+        """The thinking-off fields to send to ``model_id`` first ({} = none)."""
+        options = self.off_options(model_id, now)
+        return options[0] if options else {}
+
+    def off_learned(self, model_id: str, refused: Sequence[Dict[str, Any]], now: Optional[float] = None) -> None:
+        """``model_id`` answered 400 to each of ``refused``, and then answered
+        the same request without them: do not send it those for a while
+        (``OFF_MEMORY``). Only a refusal followed by an answer gets here, so a
+        request that was wrong in itself teaches nothing."""
+        if model_id in self.ROUTER_IDS:
+            return
+        until = (time.monotonic() if now is None else now) + self.OFF_MEMORY
+        known = self._off_refused.setdefault(model_id, {})
+        for fields in refused:
+            known[_option_key(fields)] = until
 
     def resolve_models(self, alias: Union[str, Sequence[str]]) -> List[str]:
         """Resolve an alias — or an ordered list of aliases (per-call fallback

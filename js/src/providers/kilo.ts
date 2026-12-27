@@ -24,4 +24,11 @@ export class Kilo extends Provider {
   constructor(keys?: string | string[] | null, opts: ProviderOptions = {}) {
     super(keys && keys.length ? keys : ANONYMOUS, { discover: !opts.models, discoverFreeOnly: true, freeOnly: true, ...opts });
   }
+  /** OpenRouter's field: it stopped the thinking of both nemotron routes
+   * (2026-12-27). kilo-auto/free takes it and thinks anyway. */
+  static routerIds = ["kilo-auto/free", "openrouter/free"];
+
+  reasoningOff(_modelId: string): Record<string, any>[] {
+    return [{ reasoning: { enabled: false } }];
+  }
 }

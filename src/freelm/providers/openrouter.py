@@ -7,7 +7,7 @@ over at 00:00 UTC.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -35,7 +35,7 @@ class OpenRouter(Provider):
         ModelSpec("google/gemma-4-31b-it:free", ("chat", "large", "tools", "vision", "reasoning"), ctx=262144),
         ModelSpec("google/gemma-4-26b-a4b-it:free", ("chat", "fast", "tools", "vision", "reasoning"), ctx=262144),
         ModelSpec("particle-ai/particle-1:free", ("chat", "tools", "vision", "reasoning"), ctx=1048576),
-        ModelSpec("recursive/flint-v1.1:free", ("chat", "tools", "reasoning"), ctx=262144),
+        ModelSpec("recursive/flint-v1.1:free", ("chat", "tools", "reasoning", "always-reasoning"), ctx=262144),
         # OpenRouter's own router across whatever free models are up right now
         ModelSpec("openrouter/free", ("chat",), ctx=200000),
     ]
@@ -67,3 +67,18 @@ class OpenRouter(Provider):
         if "rate-limited upstream" in b:
             return "upstream"  # the free model is throttled for everyone, not just this key
         return "key"
+
+    ROUTER_IDS = ("openrouter/free",)
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # `reasoning.enabled: false` stopped the thinking of the nemotron models
+        # and of openrouter/free (2026-12-27; the gemma and particle routes were
+        # rate-limited upstream all day and could not be asked). A model the catalog marks
+        # `reasoning.mandatory` (tag "always-reasoning") answers 400 "Reasoning
+        # is mandatory for this endpoint and cannot be disabled"; the lowest
+        # effort is what it takes (flint: 44 reasoning tokens down to 14).
+        low = {"reasoning": {"effort": "low"}}
+        spec = next((m for m in self.models if m.id == model_id), None)
+        if spec is not None and "always-reasoning" in spec.tags:
+            return [low]
+        return [{"reasoning": {"enabled": False}}, low]

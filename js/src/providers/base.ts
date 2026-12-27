@@ -5,6 +5,7 @@
 import { ConfigError, ErrorScope } from "../errors.js";
 import { ANONYMOUS, DailyReset, KeyState, newKeyState } from "../keys.js";
 import { ModelSpec, resolveModels } from "../registry.js";
+import { nowS } from "../time.js";
 import { ChatResponse, Choice, usageFrom } from "../types.js";
 
 /** `smart` routing: a provider with no fresh latency sample is assumed to answer
@@ -72,6 +73,14 @@ export class Provider {
   /** model id -> monotonic ts until which it is benched (retired, or throttled
    * upstream); the router skips benched models. */
   _modelUntil = new Map<string, number>();
+  /** model id -> {a `reasoningOff` option, as JSON: the monotonic second it may
+   * be sent again}. Each one was refused AND the request then worked without
+   * it (see `offLearned`). */
+  _offRefused = new Map<string, Map<string, number>>();
+  /** How long (seconds) a learned refusal is kept. Not for ever: "refused, then
+   * answered without" can be chance (a 400 that had another cause), or true of
+   * one kind of request only (the field together with tools). */
+  offMemory = 3600;
 
   constructor(keys: string | string[], opts: ProviderOptions = {}) {
     const cls = this.constructor as typeof Provider;
@@ -101,6 +110,43 @@ export class Provider {
    * provider's quirks (default: unchanged). */
   adaptPayload(body: Record<string, any>): Record<string, any> {
     return body;
+  }
+
+  /** Request fields that tell `modelId` not to think, best first. A later
+   * entry is the fallback for a model that refuses the one before it (usually
+   * the lowest effort, for a model that cannot stop). Default: none known, so
+   * the request goes out unchanged. Only switches seen working against the live
+   * API belong here. */
+  reasoningOff(_modelId: string): Record<string, any>[] {
+    return [];
+  }
+
+  /** Ids that hand the request to a different model each time: what one of
+   * them refuses says nothing about the next, so nothing is remembered. */
+  static routerIds: string[] = [];
+
+  /** `reasoningOff` without the options `modelId` refused lately. */
+  offOptions(modelId: string, now: number = nowS()): Record<string, any>[] {
+    const refused = this._offRefused.get(modelId);
+    return this.reasoningOff(modelId)
+      .filter((o) => (refused?.get(JSON.stringify(o)) ?? 0) <= now)
+      .map((o) => ({ ...o }));
+  }
+
+  /** The thinking-off fields to send to `modelId` first ({} = none). */
+  offFields(modelId: string, now: number = nowS()): Record<string, any> {
+    return this.offOptions(modelId, now)[0] ?? {};
+  }
+
+  /** `modelId` answered 400 to each of `refused`, and then answered the same
+   * request without them: do not send it those for a while (`offMemory`).
+   * Only a refusal followed by an answer gets here, so a request that was
+   * wrong in itself teaches nothing. */
+  offLearned(modelId: string, refused: Record<string, any>[], now: number = nowS()): void {
+    if ((this.constructor as typeof Provider).routerIds.includes(modelId)) return;
+    let known = this._offRefused.get(modelId);
+    if (!known) this._offRefused.set(modelId, (known = new Map()));
+    for (const fields of refused) known.set(JSON.stringify(fields), now + this.offMemory);
   }
 
   get url(): string {

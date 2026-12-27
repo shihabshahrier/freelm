@@ -8,7 +8,9 @@ from __future__ import annotations
 from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from ._backoff import compute_delay
+from ._types import REASONING_PARAMS as _REASONING_PARAMS
 from .errors import (
+    _TOOL_GENERATION_HINTS,
     CONCURRENCY_RETRY,
     CONCURRENCY_STUCK_RETRY,
     CONCURRENCY_STUCK_WINDOW,
@@ -47,8 +49,12 @@ HEDGE_CHAT = (4.0, 12.0, 6.0)
 # an output cap below this can be used up before any answer text exists. Such a
 # request tries the models that don't think first (see ``avoid_reasoning``).
 THINKING_ROOM = 1024
-# request fields that ask for reasoning or steer it: the caller knows about it
-_REASONING_PARAMS = ("reasoning", "reasoning_effort", "thinking", "include_reasoning")
+# A 400 or 422 that names one of these, in answer to a request that carried a
+# thinking-off field, is probably about that field: the model cannot stop
+# thinking, or not that way. Probably: a tool called `save_reasoning` or a
+# model id with "reasoning" in it puts the same words in an unrelated error,
+# which is why nothing is remembered until the request works without the field.
+_SWITCH_HINTS = ("reasoning", "thinking")
 # aliases that leave the choice to the router: `auto` / `chat`, alone or with a
 # hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
 # preference, which the reordering must not outrank.
@@ -91,6 +97,66 @@ def avoid_reasoning(req: Any) -> bool:
     if not isinstance(alias, str) or not is_virtual(alias):
         return False
     return set(alias.strip().lower().split(":")) <= _OPEN_ALIASES
+
+
+class OffSwitch:
+    """The thinking-off fields of ONE attempt: which option is being sent, and
+    what the model said to the ones before it.
+
+    A 400 or 422 to a body that carried such fields does not end the attempt:
+    it is sent again, with the next option when the answer reads as a refusal
+    of the field, else as the caller wrote it. So a provider's objection to
+    the field is not what fails a call. (The extra sends still take time and
+    count against the provider's own limits.) What was refused is remembered
+    (``Provider.off_learned``) only once a later send is answered."""
+
+    __slots__ = ("provider", "model", "options", "step", "refused")
+
+    def __init__(self, provider: Any, req: Any, model: str) -> None:
+        self.provider = provider
+        self.model = model
+        options: List[Dict[str, Any]] = provider.off_options(model) if req.reasoning_off else []
+        if options:
+            # an option naming a field the caller set is never sent (the caller's
+            # value stays), so it can be neither refused nor learned from
+            written = req.payload(model)
+            options = [o for o in options if all(written.get(k) is None for k in o)]
+        self.options = options
+        self.step = 0
+        self.refused: List[Dict[str, Any]] = []
+
+    @property
+    def fields(self) -> Dict[str, Any]:
+        return self.options[self.step] if self.step < len(self.options) else {}
+
+    @property
+    def resent(self) -> bool:
+        """Has this attempt been sent more than once?"""
+        return self.step > 0
+
+    def again(self, status: int, body: str, coded: bool = True) -> bool:
+        """The provider answered ``status`` / ``body``. True: send the attempt
+        again (``fields`` has moved on). ``coded=False``: an error object
+        inside a 200 that carried no usable status; the words alone decide."""
+        if not self.fields:
+            return False
+        low = (body or "").lower()
+        if "failed_generation" in low or any(h in low for h in _TOOL_GENERATION_HINTS):
+            # Groq: the MODEL failed (a tool call or JSON it wrote), and the
+            # body quotes what it wrote. Not about our field, whatever it says.
+            return False
+        known = any(h in low for h in _SWITCH_HINTS)
+        if status not in (400, 422) and (coded or not known):
+            return False
+        self.refused.append(self.fields)
+        # in words we do not know: straight to the caller's request, untouched
+        self.step = self.step + 1 if known else len(self.options)
+        return True
+
+    def answered(self) -> None:
+        if self.refused:
+            self.provider.off_learned(self.model, self.refused)
+            self.refused = []
 
 
 def hedge_delay(cand: Candidate, setting: Union[bool, float, None], stream: bool) -> Optional[float]:

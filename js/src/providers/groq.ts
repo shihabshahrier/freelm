@@ -39,4 +39,12 @@ export class Groq extends Provider {
   rateLimitScope(_body: string): ErrorScope {
     return "model";
   }
+
+  /** gpt-oss cannot stop thinking ("`reasoning_effort` must be one of `low`,
+   * `medium`, or `high`"): "low" took it from 67 reasoning tokens to 12
+   * (2026-12-27). The other models are left alone: qwen3.8-27b does not think
+   * unless asked, and "low" turns its thinking on. */
+  reasoningOff(modelId: string): Record<string, any>[] {
+    return modelId.includes("gpt-oss") ? [{ reasoning_effort: "low" }] : [];
+  }
 }

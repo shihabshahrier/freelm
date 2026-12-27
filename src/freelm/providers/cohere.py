@@ -9,7 +9,7 @@ freelm fails such requests over to another provider.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -33,3 +33,8 @@ class Cohere(Provider):
 
     def rate_limit_scope(self, body: str) -> str:
         return "model"  # trial limits are per model
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # "none" stopped command-a-reasoning (2026-12-27). command-a-plus thinks
+        # too, and answers 422 to every effort but "high": left alone.
+        return [{"reasoning_effort": "none"}] if "reasoning" in model_id else []

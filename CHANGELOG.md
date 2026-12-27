@@ -3,6 +3,85 @@
 All notable changes to `freelm` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.8.0] - 2026-12-27
+
+### Added
+- **`reasoning=False` asks the model not to think.** Most free models now
+  think before they answer, which costs seconds and output tokens on
+  requests that need neither. Every provider has its own request field for
+  switching it off, so until now there was no way to say it once for a
+  pool. Now there is:
+  - one call: `llm.text("...", reasoning=False)` (Node:
+    `llm.text("...", { reasoning: false })`);
+  - every call of a client: `FreeLLM.from_env(reasoning=False)` (Node:
+    `new FreeLLM(providers, { reasoning: false })`). A call can still pass
+    `reasoning=True` to let that one think;
+  - the gateway: `freelm serve --no-reasoning` (env `FREELM_REASONING=off`)
+    for every request on all three endpoints, or `"reasoning": false` in the
+    body of one `/v1/chat/completions` request (the Anthropic and Responses
+    endpoints have no such body field). `freelm chat`, `freelm claude` and
+    `freelm codex` take the same flag.
+
+  freelm sends each provider its own field, so the option survives a
+  failover: `reasoning.enabled` for OpenRouter and Kilo, `reasoning_effort`
+  for Requesty, NVIDIA NIM (the nemotron models), Cohere
+  (command-a-reasoning) and Gemini, `thinking` for Z.ai. Measured on
+  2026-12-27 with a one-number answer: Z.ai glm-4.5-flash went from 21
+  seconds and 540 output tokens to 1 second and 3 tokens, Requesty's
+  nemotron from 242 reasoning tokens to none, Cohere command-a-reasoning
+  from 92 to none.
+
+  What it cannot do. Some models cannot stop: Groq's gpt-oss, OpenRouter
+  models whose catalog entry says reasoning is mandatory, and Gemini 3.8
+  Flash, Flash latest and 4 Hydrogen. They get the lowest effort they
+  accept (gpt-oss: 67 reasoning tokens down to 12). Not everything could
+  be asked that day: OpenRouter's gemma and particle routes were
+  rate-limited upstream, and Gemini 3.8 Flash and Flash latest did not
+  answer at all, with or without the field. Two models take the
+  field and think anyway (Requesty's gemma-4-31b-it, Kilo's
+  kilo-auto/free). Where no switch was seen working (Cerebras, OVHcloud,
+  Cloudflare, Mistral, a custom endpoint, and the NIM and Cohere models not
+  named above) the request goes out unchanged. So the option is a request,
+  not a guarantee.
+
+  It is built not to cost a call. A model that answers 400 or 422 to the
+  field is asked again at once: with its next option when the answer talks
+  about reasoning or thinking, otherwise exactly as the caller wrote the
+  request. The same goes for an error object delivered with HTTP 200 and
+  for an error that is the first frame of a stream. So a provider's
+  objection to the field normally does not fail a call, and it is not
+  counted against the key or the model, or as one of the two rejections
+  that end a call. It costs one or two extra requests. Once the model has answered
+  without a field it objected to, freelm stops sending it that field for an
+  hour (or until `reset_keys()`), then asks again: "refused, then answered
+  without" can also be chance, or true of one kind of request only. Nothing
+  is remembered for the router ids (`openrouter/free`, `kilo-auto/free`),
+  which reach a different model each time, or from a request that fails
+  either way, so a request that is simply wrong cannot switch the option
+  off for other callers. The cost of that caution: such a request is sent
+  up to two more times before its error is reported.
+
+  Not covered: a refusal that arrives in a stream after a first chunk, and
+  a stream answered with a plain JSON error body under HTTP 200. Those are
+  handled like any other error from that provider. A refusal that arrives
+  after the call's deadline is not asked again and counts as a timeout. In
+  Python with `hedge=False`, a stream sent again shortly before the
+  deadline is not cut off at the deadline: it gets a read timeout of its
+  own.
+
+  A call that steers reasoning itself (`reasoning_effort`, `thinking`, a
+  `reasoning` object or `include_reasoning`) is sent as written, and the
+  option stays out of its way. Routing is unchanged: the option does not
+  move any provider or model up or down. Python and Node.
+- Models that OpenRouter's catalog marks `reasoning.mandatory` carry the
+  tag `always-reasoning` after discovery (and `recursive/flint-v1.1:free`
+  in the built-in list), so they are sent the lowest effort directly.
+
+### Changed
+- README: the note on thinking models said the free models of OpenRouter
+  and Requesty all think. OpenRouter's catalog lists two (the Gemma 4
+  models) as not thinking by default, so it now says most do.
+
 ## [0.7.8] - 2026-12-26
 
 Found by running the released 0.7.7 against the live free tiers, one

@@ -12,8 +12,10 @@ import {
   QuotaExhausted,
   RateLimited,
   Transient,
+  TOOL_GENERATION_HINTS,
 } from "./errors.js";
 import { isVirtual } from "./registry.js";
+import { REASONING_PARAMS } from "./types.js";
 import { Candidate, orderCandidates, routable } from "./strategy.js";
 
 /** How long a retired model (404/410 "gone") stays benched before we try it again. */
@@ -37,8 +39,71 @@ export const HEDGE_CHAT: readonly [number, number, number] = [4, 12, 6];
  * an output cap below this can be used up before any answer text exists. Such
  * a request tries the models that don't think first (see `avoidReasoning`). */
 export const THINKING_ROOM = 1024;
-/** Request fields that ask for reasoning or steer it: the caller knows about it. */
-const REASONING_PARAMS = ["reasoning", "reasoning_effort", "thinking", "include_reasoning"];
+// A 400 or 422 that names one of these, in answer to a request that carried a
+// thinking-off field, is probably about that field: the model cannot stop
+// thinking, or not that way. Probably: a tool called `save_reasoning` or a
+// model id with "reasoning" in it puts the same words in an unrelated error,
+// which is why nothing is remembered until the request works without the field.
+const SWITCH_HINTS = ["reasoning", "thinking"];
+
+/** The thinking-off fields of ONE attempt: which option is being sent, and
+ * what the model said to the ones before it.
+ *
+ * A 400 or 422 to a body that carried such fields does not end the attempt: it
+ * is sent again, with the next option when the answer reads as a refusal of
+ * the field, else as the caller wrote it. So a provider's objection to the
+ * field is not what fails a call. (The extra sends still take time and count
+ * against the provider's own limits.) What was refused is remembered
+ * (`Provider.offLearned`) only once a later send is answered. */
+export class OffSwitch {
+  private options: Record<string, any>[];
+  private step = 0;
+  private refused: Record<string, any>[] = [];
+
+  constructor(
+    private provider: any,
+    req: { reasoningOff?: boolean; params?: Record<string, any> },
+    private model: string,
+  ) {
+    const options: Record<string, any>[] = req.reasoningOff ? provider.offOptions(model) : [];
+    // an option naming a field the caller set is never sent (the caller's value
+    // stays), so it can be neither refused nor learned from
+    const written = req.params ?? {};
+    this.options = options.filter((o) => Object.keys(o).every((k) => written[k] == null));
+  }
+
+  get fields(): Record<string, any> {
+    return this.options[this.step] ?? {};
+  }
+
+  /** Has this attempt been sent more than once? */
+  get resent(): boolean {
+    return this.step > 0;
+  }
+
+  /** The provider answered `status` / `body`. True: send the attempt again
+   * (`fields` has moved on). `coded = false`: an error object inside a 200
+   * that carried no usable status; the words alone decide. */
+  again(status: number, body: string, coded = true): boolean {
+    if (this.step >= this.options.length) return false;
+    const low = (body || "").toLowerCase();
+    // Groq: the MODEL failed (a tool call or JSON it wrote), and the body
+    // quotes what it wrote. Not about our field, whatever it says.
+    if (low.includes("failed_generation") || TOOL_GENERATION_HINTS.some((h) => low.includes(h))) return false;
+    const known = SWITCH_HINTS.some((h) => low.includes(h));
+    if (status !== 400 && status !== 422 && (coded || !known)) return false;
+    this.refused.push(this.options[this.step]);
+    // in words we do not know: straight to the caller's request, untouched
+    this.step = known ? this.step + 1 : this.options.length;
+    return true;
+  }
+
+  answered(): void {
+    if (!this.refused.length) return;
+    this.provider.offLearned(this.model, this.refused);
+    this.refused = [];
+  }
+}
 /** Aliases that leave the choice to the router: `auto` / `chat`, alone or with a
  * hard capability. A size (`fast`, `large`) or `reasoning` is the caller's own
  * preference, which the reordering must not outrank. */

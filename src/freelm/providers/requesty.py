@@ -16,7 +16,7 @@ free routes train on prompts (the three Nemotron routes did on 2026-12-07).
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ..registry import ModelSpec
 from .base import Provider
@@ -46,3 +46,9 @@ class Requesty(Provider):
         # the catalog mixes paid and free models -> guard paid ids
         kw.setdefault("free_only", True)
         super().__init__(keys, **kw)
+
+    def reasoning_off(self, model_id: str) -> List[Dict[str, Any]]:
+        # "none" stopped the thinking of the nemotron models (2026-12-27);
+        # gemma-4-31b-it takes it and thinks anyway. OpenRouter's
+        # `reasoning.enabled` is accepted here and ignored.
+        return [{"reasoning_effort": "none"}]

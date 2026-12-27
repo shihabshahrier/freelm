@@ -137,6 +137,8 @@ def to_specs(api_models: List[Dict[str, Any]], *, free_only: bool) -> List[Model
         if ("reasoning" in params or "include_reasoning" in params or m.get("supports_reasoning")
                 or any(h in low for h in _REASONING_HINTS)):
             tags.append("reasoning")
+        if isinstance(m.get("reasoning"), dict) and m["reasoning"].get("mandatory") is True:
+            tags.append("always-reasoning")  # OpenRouter: thinking cannot be switched off
         if "image" in in_mod or "vision" in params or caps.get("vision") or m.get("supports_vision"):
             tags.append("vision")
 

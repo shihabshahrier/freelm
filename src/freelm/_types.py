@@ -114,6 +114,8 @@ class Event:
     attempt: int = 0
 
 
+# request fields that ask for reasoning or steer it: the caller knows about it
+REASONING_PARAMS = ("reasoning", "reasoning_effort", "thinking", "include_reasoning")
 _SAMPLING_FIELDS = ("temperature", "max_tokens", "top_p", "stop", "seed", "frequency_penalty", "presence_penalty")
 
 
@@ -129,6 +131,9 @@ class ChatRequest:
     frequency_penalty: Optional[float] = None
     presence_penalty: Optional[float] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+    # the caller asked for no thinking (``reasoning=False``); each provider
+    # says it in its own request fields (``Provider.reasoning_off``)
+    reasoning_off: bool = False
 
     def payload(self, concrete_model: str) -> Dict[str, Any]:
         body: Dict[str, Any] = {"model": concrete_model, "messages": self.messages}
@@ -160,10 +165,19 @@ def _message_dict(m: Any) -> Dict[str, Any]:
     return out
 
 
-def build_request(messages: Any, model: Union[str, Sequence[str]], kw: Dict[str, Any]) -> ChatRequest:
+def build_request(
+    messages: Any, model: Union[str, Sequence[str]], kw: Dict[str, Any], reasoning: Optional[bool] = None
+) -> ChatRequest:
+    """``reasoning`` is the client's default. A call's own ``reasoning=False``
+    / ``True`` replaces it and is never sent upstream as it stands (no provider
+    takes a boolean). A call that steers reasoning by hand (``reasoning_effort``,
+    ``thinking``, a ``reasoning`` object, ``include_reasoning``) is sent as
+    written and the switch stays out of its way."""
+    own = kw.pop("reasoning") if isinstance(kw.get("reasoning"), bool) else reasoning
+    off = own is False and not any(kw.get(k) is not None for k in REASONING_PARAMS)
     if not isinstance(messages, (list, tuple)):
         messages = [messages]
     msgs = [_message_dict(m) for m in messages]
     fields = {k: kw.pop(k) for k in list(kw) if k in _SAMPLING_FIELDS}
     m = model if isinstance(model, str) else tuple(model)
-    return ChatRequest(messages=msgs, model=m, extra=dict(kw), **fields)
+    return ChatRequest(messages=msgs, model=m, extra=dict(kw), reasoning_off=off, **fields)

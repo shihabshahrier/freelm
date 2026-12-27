@@ -13,6 +13,10 @@ export interface Candidate {
   /** Monotonic seconds of this attempt's last sign of life before its first
    * text (a thinking model streaming its reasoning). Read by the hedge. */
   aliveAt?: number;
+  /** Monotonic seconds a stream attempt was last sent AGAIN (a refused
+   * thinking-off field): its first-token latency is counted from there.
+   * Unset = sent once, as usual. */
+  sentAt?: number;
 }
 
 /** [provider, modelIds] pairs this alias may use, in the given order. A

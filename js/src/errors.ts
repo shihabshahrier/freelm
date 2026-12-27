@@ -143,7 +143,7 @@ const TOO_BIG_HINTS = [
 // "tool_use_failed", "Failed to call a function", "tool call validation
 // failed"). The request is fine and the same model often succeeds next time, so
 // this is that model's failure: try the next model, do not blame the request.
-const TOOL_GENERATION_HINTS = ["tool_use_failed", "failed to call a function", "tool call validation failed"];
+export const TOOL_GENERATION_HINTS = ["tool_use_failed", "failed to call a function", "tool call validation failed"];
 // Groq's JSON-mode twin, code "json_validate_failed", is NOT in this list on
 // purpose (tried and withdrawn in 0.7.7). When no model can write the JSON, or
 // the caller's token limit cuts every answer off, "next model" spends one

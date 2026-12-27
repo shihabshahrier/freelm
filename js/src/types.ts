@@ -66,10 +66,16 @@ export interface FreeLLMEvent {
   attempt: number;
 }
 
+/** Request fields that ask for reasoning or steer it: the caller knows about it. */
+export const REASONING_PARAMS = ["reasoning", "reasoning_effort", "thinking", "include_reasoning"];
+
 export interface ChatRequest {
   messages: Record<string, any>[];
   model: string | string[]; // alias, or ordered fallback chain
   params: Record<string, any>; // sampling + passthrough (snake_case, OpenAI-shaped)
+  /** The caller asked for no thinking (`reasoning: false`); each provider says
+   * it in its own request fields (`Provider.reasoningOff`). */
+  reasoningOff?: boolean;
 }
 
 /** Normalize messages for the wire: a string is a user turn; objects keep every
@@ -86,12 +92,25 @@ export function normalizeMessages(input: MessageLike | MessageLike[]): Record<st
   });
 }
 
+/** `reasoning` is the client's default. A call's own `reasoning: false` / `true`
+ * replaces it and is never sent upstream as it stands (no provider takes a
+ * boolean). A call that steers reasoning by hand (`reasoning_effort`,
+ * `thinking`, a `reasoning` object, `include_reasoning`) is sent as written and
+ * the switch stays out of its way. */
 export function buildRequest(
   messages: MessageLike | MessageLike[],
   model: string | string[],
   opts: Record<string, any>,
+  reasoning: boolean | null = null,
 ): ChatRequest {
-  return { messages: normalizeMessages(messages), model, params: { ...opts } };
+  const params = { ...opts };
+  let own: boolean | null = reasoning;
+  if (typeof params.reasoning === "boolean") {
+    own = params.reasoning;
+    delete params.reasoning;
+  }
+  const reasoningOff = own === false && !REASONING_PARAMS.some((k) => params[k] != null);
+  return { messages: normalizeMessages(messages), model, params, reasoningOff };
 }
 
 export function buildPayload(req: ChatRequest, concreteModel: string): Record<string, any> {

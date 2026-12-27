@@ -54,6 +54,7 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument("--model", default="auto", help="virtual alias or concrete model id (default: auto)")
     c.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     c.add_argument("--stream", action="store_true", help="stream tokens as they arrive")
+    _add_no_reasoning(c)
 
     m = sub.add_parser("models", help="list available (discovered) models per provider")
     m.add_argument("--provider", default=None, help="only this provider (e.g. openrouter)")
@@ -75,6 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-fallback", action="store_true",
                    help="don't serve unknown model ids (e.g. a tool's default 'gpt-4o') with 'auto'")
     s.add_argument("--quiet", action="store_true", help="no per-request log lines")
+    _add_no_reasoning(s)
 
     k = sub.add_parser("claude", allow_abbrev=False,
                        help="run Claude Code on free models (every other argument is passed to `claude`)")
@@ -85,6 +87,7 @@ def _build_parser() -> argparse.ArgumentParser:
     k.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
     k.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     k.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
+    _add_no_reasoning(k)
     k.add_argument("--pass-keys", action="store_true", default=None,
                    help="let the tool see your provider keys (default: kept out of its environment; "
                         "env FREELM_PASS_KEYS=1)")
@@ -96,16 +99,29 @@ def _build_parser() -> argparse.ArgumentParser:
     x.add_argument("--port", type=int, default=0, help="port of the private endpoint (default: a free one)")
     x.add_argument("--strategy", default="smart", choices=STRATEGIES, help="provider ranking strategy")
     x.add_argument("--log", metavar="FILE", default=None, help="append one line per request to FILE")
+    _add_no_reasoning(x)
     x.add_argument("--pass-keys", action="store_true", default=None,
                    help="let the tool see your provider keys (default: kept out of its environment; "
                         "env FREELM_PASS_KEYS=1)")
     return p
 
 
+def _add_no_reasoning(parser: argparse.ArgumentParser) -> None:
+    env = (os.getenv("FREELM_REASONING") or "").strip().lower() in ("off", "0", "false", "no", "none")
+    parser.add_argument("--no-reasoning", action="store_true", default=env,
+                        help="ask models not to think, where the provider has a switch for it "
+                             "(env FREELM_REASONING=off)")
+
+
+def _reasoning(args: argparse.Namespace) -> Optional[bool]:
+    """The client's ``reasoning`` option: False with ``--no-reasoning``, else unset."""
+    return False if args.no_reasoning else None
+
+
 def _cmd_chat(args: argparse.Namespace) -> int:
     from .client import FreeLLM
 
-    with FreeLLM.from_env(strategy=args.strategy, keyless=_keyless()) as llm:
+    with FreeLLM.from_env(strategy=args.strategy, keyless=_keyless(), reasoning=_reasoning(args)) as llm:
         if args.stream:
             for chunk in llm.stream(args.prompt, model=args.model):
                 sys.stdout.write(chunk)
@@ -315,6 +331,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         fallback_model=None if args.no_fallback else "auto",
         quiet=args.quiet,
         strategy=args.strategy,
+        reasoning=_reasoning(args),
     )
     return 0
 
@@ -332,6 +349,7 @@ def _cmd_claude(args: argparse.Namespace) -> int:
         log_file=args.log,
         pass_keys=args.pass_keys,
         strategy=args.strategy,
+        reasoning=_reasoning(args),
     )
 
 
@@ -348,6 +366,7 @@ def _cmd_codex(args: argparse.Namespace) -> int:
         log_file=args.log,
         pass_keys=args.pass_keys,
         strategy=args.strategy,
+        reasoning=_reasoning(args),
     )
 
 
